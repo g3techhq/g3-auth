@@ -30,7 +30,9 @@ g3-auth = { git = "https://github.com/g3techhq/g3-auth", branch = "main" }
 # With `mobile` or `desktop`:
 dioxus-cookie = { git = "https://github.com/Gateway3B/dioxus-cookie", branch = "main" }
 # With `google` or `apple`, the buttons' crates the same way: g3-ui and
-# g3-native-plugins from github.com/g3techhq, dioxus-icons from Gateway3B.
+# g3-native-plugins from github.com/g3techhq, dioxus-icons and
+# dioxus-sdk-time (the `sdk` repository) from Gateway3B. This crate's
+# Cargo.toml has the full list.
 ```
 
 Only `server` pulls in the server side (axum, axum_session, SurrealDB).

@@ -146,9 +146,14 @@ features = ["server"]
 dioxus = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
 dioxus-signals = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
 manganis = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
-# dioxus-icons (through g3-ui) names the renamed template crate directly.
+# dioxus-icons (through g3-ui) names the renamed template crate directly,
+# and builds with lazy-js-bundle from crates.io.
 dioxus-vdom-template = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
+lazy-js-bundle = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
 dioxus-icons = { git = "https://github.com/Gateway3B/dioxus-icons", branch = "main" }
+# dioxus-sdk-time 0.8.0-alpha.3 on crates.io (through g3-ui) still reaches
+# into `dioxus::dioxus_core`, which the fork no longer has.
+dioxus-sdk-time = { git = "https://github.com/Gateway3B/sdk", branch = "main" }
 dioxus-cookie = { git = "https://github.com/Gateway3B/dioxus-cookie", branch = "main" }
 # g3 crates are not published until Dioxus 0.8.0:
 g3-native-plugins = { git = "https://github.com/g3techhq/g3-native-plugins", branch = "main" }

@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Requires Dioxus `=0.8.0-alpha.3`** from the Gateway3B fork of Dioxus
+  `main` (was 0.7.9), through `[patch.crates-io]`. Nothing is published until
+  Dioxus 0.8.0 is.
+- `mobile` and `desktop` use dioxus-cookie `=0.3.0-alpha.1`, a fork on the
+  same Dioxus (crates.io 0.2 requires Dioxus 0.7).
+- On Android and iOS, `google` and `apple` turn on reqwest 0.13's `form` and
+  `query` features: the fork's server-function client is reqwest 0.13, where
+  they are opt-in, and the native buttons post through it.
+
 ### Added
 
 - `record-id` feature: `g3_auth::RecordId`, `RecordIdKey` and `Table`.

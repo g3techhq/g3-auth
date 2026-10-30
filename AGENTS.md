@@ -16,7 +16,8 @@ behind it.
 
 | Piece | Version | Reference |
 | --- | --- | --- |
-| Dioxus (fullstack) | 0.7.9 | [dioxuslabs.com/learn/0.7](https://dioxuslabs.com/learn/0.7/) |
+| Dioxus (fullstack) | `=0.8.0-alpha.3`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus) of upstream `main` | the fork's `G3-PATCHES.md`; upstream source under `packages/` |
+| dioxus-cookie | `=0.3.0-alpha.1`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus-cookie) | its README |
 | axum + axum_session / axum_session_auth | 0.8 / 0.20 | the crate docs |
 | SurrealDB | =3.2.4 | `src/sessions.surql` |
 | Rust | edition 2024 | `rust-toolchain.toml` |
@@ -64,7 +65,7 @@ just pre-push     # format, check, lint, test, typos
    passes and what still does not.
 4. A guard or session change was exercised in a consuming app (sign in as a
    guest, load a guarded page signed out, call a guarded endpoint signed out)
-   through a `[patch.crates-io]` path override removed afterwards.
+   with the local checkout (`Projects/.cargo/config.toml` points apps at it).
 
 If you could not do one of these, say which and why.
 
@@ -94,6 +95,13 @@ If you could not do one of these, say which and why.
 
 ### Compatibility
 
+- Pin `dioxus*` to `=0.8.0-alpha.3`, from the fork via `[patch.crates-io]`
+  (the fork, its ecosystem forks and the g3 crates name their git remotes
+  there). Local builds override those with the sibling checkouts through
+  `Projects/.cargo/config.toml`, so never commit `Cargo.lock` while it is in
+  place; it is re-locked against the remotes before a push. Upstream `main`
+  renamed `dioxus-core` to `dioxus-vdom`: write `dioxus::core::...`, never a
+  crate name.
 - Without the `server` feature, `#[public]` and `PublicRoutes` still compile,
   so an app's shared code builds for web and mobile. Keep server-only types
   behind the feature.
@@ -102,6 +110,9 @@ If you could not do one of these, say which and why.
 
 ### Releases
 
+- Nothing is published to crates.io until Dioxus 0.8.0 is: a release that
+  only builds with a `[patch]` is broken for everyone else. Apps patch `main`
+  in by git meanwhile; 0.2.0 on crates.io is built for Dioxus 0.7.
 - Releases publish from `publish-crates.yml` (crates.io trusted publishing).
   Do not run `cargo publish` by hand, and do not release without the
   maintainer's go-ahead.

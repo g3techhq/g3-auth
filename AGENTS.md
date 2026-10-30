@@ -39,6 +39,7 @@ src/apple.surql        The apple_challenge table apps load (APPLE_SCHEMA)
 src/credentials.rs    Email and password rules and their messages (no feature, no I/O)
 src/csrf.rs            Double-submit check for callbacks a provider posts from its own page
 src/rate_limit.rs      RateLimits: per-session and per-address limits on named endpoints
+src/record_id.rs       RecordId: SurrealDB's on the server, a wire-identical light copy on clients
 src/user.rs             AuthUser, SessionUser, the extractor
 src/db_tests.rs         Store and user-loading tests on in-memory SurrealDB
 macros/src/lib.rs       #[public] and #[derive(PublicRoutes)]

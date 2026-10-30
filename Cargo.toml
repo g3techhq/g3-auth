@@ -57,6 +57,14 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2 = { version = "0.10", optional = true }
 hex = { version = "0.4", optional = true }
 
+# `record-id` on the web: surrealdb-types reaches getrandom 0.2 (through geo
+# and rand) and 0.3 (through uuid), and each needs its browser backend chosen
+# to compile for wasm32. The apps choose the same ones; g3-auth's clients only
+# ever run in a browser.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom_v02 = { package = "getrandom", version = "0.2", features = ["js"], optional = true }
+getrandom_v03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
+
 # Android signs in through the system's Credential Manager, iOS through the
 # Sign in with Apple sheet.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
@@ -79,9 +87,14 @@ desktop = ["dep:dioxus-cookie", "dioxus-cookie/desktop"]
 # The Google button (`google::GoogleSignIn`) on every platform, and with
 # `server` the callback router (`google::google_router`).
 google = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:google-oauth", "dep:g3-native-plugins", "dep:tokio"]
+# `g3_auth::RecordId`: SurrealDB's record id on the server, and a copy with
+# the same serde shape on web and mobile that keeps SurrealDB's `Value`
+# (regex, geometry) out of the client build. Enable it on the dependency.
+record-id = ["dep:surrealdb-types", "dep:serde", "dep:getrandom_v02", "dep:getrandom_v03"]
 # Enable in the app's `server` feature. Without it, `#[public]` and
 # `PublicRoutes` still compile, so the same code builds for web and mobile.
 server = [
+    "record-id",
     "dep:axum",
     "dep:axum_session",
     "dep:axum_session_auth",
@@ -103,6 +116,11 @@ tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
 # An in-memory database for the session store and user loading tests.
 surrealdb = { version = "=3.2.4", default-features = false, features = ["kv-mem"] }
+# Wire-format tests for `record_id`: JSON is what server functions answer
+# with, CBOR is fullstack's hydration data.
+serde_json = "1"
+ciborium = "0.2"
+uuid = "1"
 
 # surrealdb-core is most of the database engine, and its debug info runs past
 # a gigabyte, relinked into every test binary. Only applies to building this

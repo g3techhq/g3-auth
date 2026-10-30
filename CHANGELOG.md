@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `record-id` feature: `g3_auth::RecordId`, `RecordIdKey` and `Table`.
+  SurrealDB's types on the server; on web and mobile, copies with the same
+  JSON and CBOR encoding that only model string, number and UUID keys, so the
+  client build no longer includes SurrealDB's `Value` (regex, geometry).
 - Opt-in account tracking, legacy session indexing and permanent account-session
   retirement with a transactional fence against delayed session writes. Apply
   the updated session schema before enabling tracking; encrypted/unknown legacy

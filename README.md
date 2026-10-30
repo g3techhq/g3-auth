@@ -182,6 +182,31 @@ let router = limits.apply(router);
 A session-keyed limit only slows a browser: an attacker drops the cookie for a
 fresh bucket. Key the sign-in and sign-up endpoints on the address.
 
+### Record ids
+
+Row types shared by the server and the client hold SurrealDB `RecordId`s.
+Decoding SurrealDB's `RecordId` compiles all of SurrealDB's `Value` into the
+wasm, regexes and geometry included, because a key may hold any value. Use
+`g3_auth::RecordId` instead: SurrealDB's own type when `server` is on, and on
+web and mobile a copy with the same serde shape that only models string,
+number and UUID keys. It implements `SurrealValue` and `ToSql`, so
+`derive(SurrealValue)` and queries keep working.
+
+```toml
+[dependencies]
+g3-auth = { version = "0.2", features = ["record-id"] }
+```
+
+```rust
+use g3_auth::RecordId;
+
+let id = RecordId::new("media", "tmdb_movie_603");
+```
+
+In media-mancer this took about a megabyte off the wasm and 227 KB off the
+brotli download. A key that is an array, object or range fails to decode on
+the client rather than being misread.
+
 ### The guard
 
 

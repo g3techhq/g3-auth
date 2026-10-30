@@ -103,6 +103,8 @@ mod guard;
 mod public;
 #[cfg(feature = "rate-limit")]
 pub mod rate_limit;
+#[cfg(feature = "record-id")]
+pub mod record_id;
 mod routes;
 #[cfg(feature = "server")]
 mod session_store;
@@ -116,9 +118,13 @@ pub use guard::{
 };
 #[cfg(feature = "server")]
 pub use public::{PublicEndpoint, is_public_endpoint, public_endpoints};
+#[cfg(all(feature = "record-id", not(feature = "server")))]
+pub use record_id::client::{RecordId, RecordIdKey, Table};
 pub use routes::PublicRoutes;
 #[cfg(feature = "server")]
 pub use session_store::SurrealSessionPool;
+#[cfg(feature = "server")]
+pub use surrealdb_types::{RecordId, RecordIdKey, Table};
 #[cfg(feature = "server")]
 pub use user::{AuthSession, AuthSessionLayer, AuthUser, SessionContext, SessionUser};
 

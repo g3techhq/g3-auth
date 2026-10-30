@@ -19,8 +19,9 @@ check:
     cargo check --features server
     cargo check --features "server google apple rate-limit"
     cargo check --features "mobile desktop"
+    cargo check --features record-id
     cargo check --target wasm32-unknown-unknown
-    cargo check --target wasm32-unknown-unknown --features "google apple"
+    cargo check --target wasm32-unknown-unknown --features "google apple record-id"
     cargo check --manifest-path macros/Cargo.toml
 
 lint:
@@ -29,7 +30,7 @@ lint:
 
 lint-strict:
     cargo clippy --all-targets --no-deps --features "server google apple rate-limit" -- -D warnings
-    cargo clippy --no-deps --target wasm32-unknown-unknown --features "google apple" -- -D warnings
+    cargo clippy --no-deps --target wasm32-unknown-unknown --features "google apple record-id" -- -D warnings
     cargo clippy --manifest-path macros/Cargo.toml --all-targets --no-deps -- -D warnings
 
 test:

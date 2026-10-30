@@ -35,10 +35,12 @@ surrealdb-types = { version = "=3.2.4", optional = true }
 
 # native: the session cookie on a phone or desktop app. Their HTTP client
 # keeps cookies in memory, so without this a relaunch signs everyone out.
-dioxus-cookie = { version = "0.2", default-features = false, optional = true }
+# 0.2 on crates.io requires Dioxus 0.7; this is our fork's prerelease on the
+# Dioxus fork (see `[patch.crates-io]`).
+dioxus-cookie = { version = "=0.3.0-alpha.1", default-features = false, optional = true }
 
 # google: the "Sign in with Google" button and the callback behind it.
-dioxus = { version = "0.7.9", default-features = false, features = ["fullstack", "router"], optional = true }
+dioxus = { version = "=0.8.0-alpha.3", default-features = false, features = ["fullstack", "router"], optional = true }
 g3-ui = { version = "0.6", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
@@ -70,6 +72,10 @@ getrandom_v03 = { package = "getrandom", version = "0.3", features = ["wasm_js"]
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 g3-native-plugins = { version = "0.4.2", default-features = false, features = ["auth"], optional = true }
 tokio = { version = "1.42.0", default-features = false, features = ["time"], optional = true }
+# The native buttons post through fullstack's own client, which is reqwest 0.13
+# on the Dioxus fork. 0.13 made `form` and `query` opt-in, and fullstack turns
+# on neither; this only adds them to that same client.
+reqwest_v013 = { package = "reqwest", version = "0.13", default-features = false, features = ["form", "query"], optional = true }
 
 [features]
 default = []
@@ -77,7 +83,7 @@ default = []
 rate-limit = ["server", "dep:governor", "dep:serde_json"]
 # The Apple button (`apple::AppleSignIn`) on the web and iOS, and with
 # `server` the routes behind it (`apple::apple_router`).
-apple = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:jsonwebtoken", "dep:reqwest", "dep:sha2", "dep:hex", "dep:g3-native-plugins", "dep:tokio"]
+apple = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:jsonwebtoken", "dep:reqwest", "dep:sha2", "dep:hex", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]
 # Enable in the app's `mobile` feature. Keychain on iOS and Keystore on
 # Android; `mobile-sim` adds an encrypted-file fallback for simulators and
 # emulators without one (compiled out of release builds).
@@ -86,7 +92,7 @@ mobile = ["dep:dioxus-cookie", "dioxus-cookie/mobile-sim"]
 desktop = ["dep:dioxus-cookie", "dioxus-cookie/desktop"]
 # The Google button (`google::GoogleSignIn`) on every platform, and with
 # `server` the callback router (`google::google_router`).
-google = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:google-oauth", "dep:g3-native-plugins", "dep:tokio"]
+google = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:google-oauth", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]
 # `g3_auth::RecordId`: SurrealDB's record id on the server, and a copy with
 # the same serde shape on web and mobile that keeps SurrealDB's `Value`
 # (regex, geometry) out of the client build. Enable it on the dependency.
@@ -111,7 +117,7 @@ server = [
 [dev-dependencies]
 # `server` and `router`: the integration tests expand real server functions
 # and a real `Routable` enum.
-dioxus = { version = "0.7.9", features = ["fullstack", "server", "router"] }
+dioxus = { version = "=0.8.0-alpha.3", features = ["fullstack", "server", "router"] }
 tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
 # An in-memory database for the session store and user loading tests.
@@ -133,3 +139,17 @@ debug = false
 
 [package.metadata.docs.rs]
 features = ["server"]
+
+[patch.crates-io]
+# Dioxus fork (upstream main + g3 commits; see G3-PATCHES.md there). Local
+# builds use the sibling checkouts via Projects/.cargo/config.toml.
+dioxus = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
+dioxus-signals = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
+manganis = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
+# dioxus-icons (through g3-ui) names the renamed template crate directly.
+dioxus-vdom-template = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
+dioxus-icons = { git = "https://github.com/Gateway3B/dioxus-icons", branch = "main" }
+dioxus-cookie = { git = "https://github.com/Gateway3B/dioxus-cookie", branch = "main" }
+# g3 crates are not published until Dioxus 0.8.0:
+g3-native-plugins = { git = "https://github.com/g3techhq/g3-native-plugins", branch = "main" }
+g3-ui = { git = "https://github.com/g3techhq/g3-ui", branch = "main" }

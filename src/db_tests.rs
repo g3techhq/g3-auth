@@ -36,16 +36,20 @@ async fn database() -> Arc<Surreal<Db>> {
 }
 
 enum DefaultUser {}
+
 impl AuthUser for DefaultUser {}
 
 enum LiveUser {}
+
 impl AuthUser for LiveUser {
     const FILTER: Option<&'static str> = Some("deleted_at = NONE");
 }
 
 enum Member {}
+
 impl AuthUser for Member {
     const TABLE: &'static str = "member";
+
     const NAME_FIELD: &'static str = "name";
 }
 

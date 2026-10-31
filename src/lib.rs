@@ -92,22 +92,32 @@
 
 #[cfg(feature = "apple")]
 pub mod apple;
+
 pub mod credentials;
+
 #[cfg(feature = "server")]
 pub mod csrf;
+
 #[cfg(feature = "google")]
 pub mod google;
+
 #[cfg(feature = "server")]
 mod guard;
+
 #[cfg(feature = "server")]
 mod public;
+
 #[cfg(feature = "rate-limit")]
 pub mod rate_limit;
+
 #[cfg(feature = "record-id")]
 pub mod record_id;
+
 mod routes;
+
 #[cfg(feature = "server")]
 mod session_store;
+
 #[cfg(feature = "server")]
 mod user;
 
@@ -116,15 +126,20 @@ pub use guard::{
     AuthGuard, UNAUTHORIZED_BODY, is_document_navigation, is_static_asset, require_session,
     unauthenticated_response,
 };
+
 #[cfg(feature = "server")]
 pub use public::{PublicEndpoint, is_public_endpoint, public_endpoints};
+
 #[cfg(all(feature = "record-id", not(feature = "server")))]
 pub use record_id::client::{RecordId, RecordIdKey, Table};
 pub use routes::PublicRoutes;
+
 #[cfg(feature = "server")]
 pub use session_store::SurrealSessionPool;
+
 #[cfg(feature = "server")]
 pub use surrealdb_types::{RecordId, RecordIdKey, Table};
+
 #[cfg(feature = "server")]
 pub use user::{AuthSession, AuthSessionLayer, AuthUser, SessionContext, SessionUser};
 

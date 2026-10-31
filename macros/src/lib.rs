@@ -5,6 +5,7 @@ use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 
 mod public;
+
 mod routes;
 
 /// Marks a server function as reachable without a session.

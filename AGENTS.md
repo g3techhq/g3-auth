@@ -123,3 +123,8 @@ If you could not do one of these, say which and why.
 - `src/lib.rs` crate docs: the guard, setup, and layer order
 - `README.md` and `CHANGELOG.md`
 - g3-stack's `docs/authentication.md`, for how an app wires it up
+
+## Readability
+
+Follow [docs/code-style.md](docs/code-style.md) for Rust imports, section spacing
+and RSX layout. Run `python scripts/rust_style.py --staged` before committing.

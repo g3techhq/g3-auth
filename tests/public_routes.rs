@@ -3,13 +3,20 @@
 //! query-only routes. The derive has to agree with the paths `Routable`
 //! renders, and must never let the redirect make a path public.
 
-#![allow(non_snake_case)]
+#![allow(
+    non_snake_case,
+    reason = "Dioxus components and native FFI methods keep their framework names."
+)]
 
 use dioxus::prelude::*;
 // Imported beside the derive's `#[public]` helper on purpose: the two must
 // not clash when a module uses both.
 use g3_auth::PublicRoutes;
-#[allow(unused_imports)]
+
+#[allow(
+    unused_imports,
+    reason = "The shared facade exposes imports used only by selected platform features."
+)]
 use g3_auth::public;
 
 #[derive(Clone, Debug, PartialEq, Routable, PublicRoutes)]
@@ -55,38 +62,47 @@ enum Route {
 fn Shell() -> Element {
     rsx! { Outlet::<Route> {} }
 }
+
 #[component]
 fn LoadingScreen() -> Element {
     rsx! {}
 }
+
 #[component]
 fn SigninOptions(redirect: String) -> Element {
     rsx! {}
 }
+
 #[component]
 fn SigninSettings(redirect: String) -> Element {
     rsx! {}
 }
+
 #[component]
 fn Games(tab: String) -> Element {
     rsx! {}
 }
+
 #[component]
 fn JoinGame(game_id: String) -> Element {
     rsx! {}
 }
+
 #[component]
 fn PendingGame(game_id: String, tab: String) -> Element {
     rsx! {}
 }
+
 #[component]
 fn JoinTourneyGame(tourney_id: String, game_id: String, owner_code: String) -> Element {
     rsx! {}
 }
+
 #[component]
 fn PrivacyPolicy() -> Element {
     rsx! {}
 }
+
 #[component]
 fn DeleteAccount() -> Element {
     rsx! {}

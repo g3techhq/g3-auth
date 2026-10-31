@@ -25,8 +25,10 @@ use super::SurrealSessionPool;
 pub trait AuthUser: Send + Sync + 'static {
     /// The table holding accounts. A session stores the record's key.
     const TABLE: &'static str = "user";
+
     /// The field shown as the signed-in user's name.
     const NAME_FIELD: &'static str = "display_name";
+
     /// An extra SurrealQL condition an account must meet to load, such as
     /// `deleted_at = NONE`. An account failing it is signed out.
     const FILTER: Option<&'static str> = None;

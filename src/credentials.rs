@@ -10,17 +10,23 @@
 
 /// The email is not an address.
 pub const INVALID_EMAIL: &str = "Enter a valid email address.";
+
 /// The password is outside [`PASSWORD_LENGTH`].
 pub const INVALID_PASSWORD_LENGTH: &str = "Password must be between 8 and 128 characters.";
+
 /// The confirmation differs from the password.
 pub const PASSWORDS_DO_NOT_MATCH: &str = "Passwords do not match.";
+
 /// Sign-in failed. One message for an unknown email and a wrong password, so the
 /// answer does not say which emails have accounts.
 pub const INVALID_CREDENTIALS: &str = "Invalid email or password.";
+
 /// The email belongs to an account that signs in with a password.
 pub const ACCOUNT_EXISTS: &str = "Account already exists.";
+
 /// The email belongs to an account that signs in with Google.
 pub const GOOGLE_ACCOUNT_EXISTS: &str = "Sign in with Google.";
+
 /// The email belongs to an account that signs in with Apple.
 pub const APPLE_ACCOUNT_EXISTS: &str = "Sign in with Apple.";
 

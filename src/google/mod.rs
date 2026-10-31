@@ -23,12 +23,14 @@
 //! Google Cloud project, or the system flow returns no token.
 
 mod component;
+
 #[cfg(feature = "server")]
 mod server;
 
 use serde::{Deserialize, Serialize};
 
 pub use component::{GoogleSignIn, GoogleSignInProps};
+
 #[cfg(feature = "server")]
 pub use server::{GoogleAccount, GoogleAccounts, GoogleConfig, GoogleIdentity, google_router};
 

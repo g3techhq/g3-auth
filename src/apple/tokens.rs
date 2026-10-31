@@ -221,10 +221,13 @@ mod tests {
 
     // Throwaway keys made for these tests; they sign nothing real.
     const SIGNER: &str = include_str!("test_keys/signer.pem");
+
     const SIGNER_PUBLIC: &str = include_str!("test_keys/signer.pub.pem");
+
     const OTHER: &str = include_str!("test_keys/other.pem");
 
     const AUDIENCE: &str = "com.example.services";
+
     const NONCE: &str = "the-nonce";
 
     fn now() -> u64 {

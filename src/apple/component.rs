@@ -157,12 +157,14 @@ pub fn AppleSignIn(
 
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
+
     #[cfg(target_os = "ios")]
     let plugins = use_context::<g3_native_plugins::NativePlugins>();
 
     let configured = services_id.is_some() || super::services_id().is_some();
     let on_click = move |_| {
         error.set(None);
+
         #[cfg(target_os = "ios")]
         {
             pending.set(true);
@@ -180,6 +182,7 @@ pub fn AppleSignIn(
                 pending.set(false);
             });
         }
+
         #[cfg(not(target_os = "ios"))]
         {
             let _ = (&on_signed_in, &mut pending);

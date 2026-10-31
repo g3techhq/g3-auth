@@ -194,6 +194,7 @@ pub fn GoogleSignIn(
 
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
+
     #[cfg(target_os = "android")]
     let plugins = use_context::<g3_native_plugins::NativePlugins>();
 
@@ -236,6 +237,7 @@ pub fn GoogleSignIn(
                 pending.set(false);
             });
         }
+
         #[cfg(not(target_os = "android"))]
         let _ = (
             &native_client_id,

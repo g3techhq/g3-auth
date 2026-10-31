@@ -175,6 +175,7 @@ where
         config,
         accounts: Box::new(accounts),
     });
+
     let prepare = Router::new().route(APPLE_PREPARE_PATH, post(prepare::<U, C>));
     let callback = crate::csrf::protect(
         Router::new().route(APPLE_CALLBACK_PATH, post(callback::<U, C>)),

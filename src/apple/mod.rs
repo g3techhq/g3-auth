@@ -45,14 +45,17 @@
 //! | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` or `APPLE_PRIVATE_KEY_PATH` | A Sign in with Apple key. Turns on the code exchange and [`revoke_token`], which App Store review requires when an account is deleted. |
 
 mod component;
+
 #[cfg(feature = "server")]
 mod server;
+
 #[cfg(feature = "server")]
 mod tokens;
 
 use serde::{Deserialize, Serialize};
 
 pub use component::{AppleSignIn, AppleSignInProps};
+
 #[cfg(feature = "server")]
 pub use server::{
     AppleAccount, AppleAccounts, AppleConfig, AppleIdentity, apple_router, revoke_token,

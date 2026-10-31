@@ -110,6 +110,7 @@ pub(crate) fn expand(item: TokenStream2) -> syn::Result<TokenStream2> {
             Fields::Unit => quote!(#name::#ident),
         }
     });
+
     let is_public = if public.is_empty() {
         quote!(false)
     } else {

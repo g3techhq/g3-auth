@@ -16,7 +16,7 @@ use surrealdb_types::SurrealValue;
 use super::{
     APPLE_CALLBACK_PATH, APPLE_PREPARE_PATH, AppleChallenge, ApplePrepare, AppleSignedIn, tokens,
 };
-use crate::{AuthUser, PublicEndpoint, SessionContext};
+use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in};
 
 // Both run before there is a session, so the guard has to let them through.
 // Registered here, beside the routes, so mounting the router and opening the
@@ -66,6 +66,24 @@ pub trait AppleAccounts<C: Connection>: Send + Sync + 'static {
         db: &Surreal<C>,
         identity: AppleIdentity,
     ) -> anyhow::Result<AppleAccount>;
+
+    /// The account for `identity`, knowing who was signed in when the sign-in
+    /// started. Defaults to [`find_or_create`](Self::find_or_create).
+    ///
+    /// Override it to keep a guest's account: when no account has this
+    /// identity yet and [`SignInContext::signed_in_user`] is a guest, attach
+    /// the identity to that account and return it with `is_new: false`. When
+    /// another account already has the identity, sign into that one and leave
+    /// the guest as it is.
+    async fn find_link_or_create(
+        &self,
+        db: &Surreal<C>,
+        identity: AppleIdentity,
+        context: SignInContext,
+    ) -> anyhow::Result<AppleAccount> {
+        let _ = context;
+        self.find_or_create(db, identity).await
+    }
 
     /// Where to send the visitor when the attempt finishes, or `None` for
     /// [`AppleConfig`]'s signed-in or new-account path. `return_to` is what the
@@ -219,7 +237,21 @@ where
             .into_response();
     };
     let redirect_uri = (!native).then(|| inner.config.redirect_uri());
-    match issue(&context.db, native, redirect_uri.clone(), return_to).await {
+    let started = async {
+        let issued = issue(&context.db, native, redirect_uri.clone(), return_to).await?;
+        // This request is same-site and carries the session; Apple's post
+        // back will not. The `state` it returns with names who started it.
+        if let Some(issued) = &issued {
+            sign_in::remember(
+                &context.db,
+                &context.session_user,
+                Some(issued.state.clone()),
+            )
+            .await?;
+        }
+        surrealdb::Result::Ok(issued)
+    };
+    match started.await {
         Ok(Some(issued)) => Json(AppleChallenge {
             services_id,
             redirect_uri: redirect_uri.unwrap_or_default(),
@@ -465,9 +497,12 @@ where
         )
     };
 
+    let recalled = sign_in::recall(&context.db, &presented.state)
+        .await
+        .map_err(|error| error.to_string())?;
     let account = inner
         .accounts
-        .find_or_create(
+        .find_link_or_create(
             &context.db,
             AppleIdentity {
                 email_verified: claims.email_is_verified(),
@@ -477,6 +512,7 @@ where
                 client_id,
                 refresh_token,
             },
+            SignInContext::resolve(&context.session_user, recalled),
         )
         .await
         .map_err(|error| error.to_string())?;

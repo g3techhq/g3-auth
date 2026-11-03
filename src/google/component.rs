@@ -11,10 +11,17 @@ const CONTAINER_ID: &str = "g3-google-signin";
 /// the browser follows the server's redirect, so nothing here sees the
 /// result. Not `ux_mode: "popup"` and not `prompt()` (One Tap): those need a
 /// handler in the page, and the redirect is what the server router expects.
+///
+/// Google's post is cross-site, so the session cookie does not reach the
+/// callback. The prepare request, same-site, tells the server who is signed
+/// in (a guest keeps their account) or clears what an earlier visitor left.
 const RENDER_SCRIPT: &str = r#"
 (() => {
     const container = document.getElementById("g3-google-signin");
     if (!container || container.dataset.rendered === "true") return;
+
+    fetch("/api/v1/google_signin_prepare", { method: "POST" })
+        .catch((error) => console.error("[g3-auth] Could not prepare Google sign-in", error));
 
     const renderButton = () => {
         if (!window.google?.accounts?.id) {
@@ -296,6 +303,14 @@ mod tests {
         assert!(!implementation.contains("google.accounts.id.prompt()"));
         assert!(!implementation.contains("g_id_onload"));
         assert!(!implementation.contains("g_id_signin"));
+    }
+
+    #[test]
+    fn the_web_button_records_who_is_signed_in_before_google_posts_back() {
+        assert!(super::RENDER_SCRIPT.contains(&format!(
+            "fetch(\"{}\", {{ method: \"POST\" }})",
+            super::super::GOOGLE_PREPARE_PATH
+        )));
     }
 
     #[test]

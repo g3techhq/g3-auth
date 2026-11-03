@@ -68,6 +68,18 @@ where
     router.layer(axum::middleware::from_fn_with_state(rule, double_submit))
 }
 
+/// The value of the cookie `name` a request carries, if any.
+pub(crate) fn request_cookie<'a>(
+    headers: &'a axum::http::HeaderMap,
+    name: &str,
+) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|header| cookie_value(header, name))
+}
+
 fn cookie_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     header.split(';').find_map(|pair| {
         let (key, value) = pair.trim().split_once('=')?;

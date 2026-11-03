@@ -34,6 +34,12 @@ pub use component::{GoogleSignIn, GoogleSignInProps};
 #[cfg(feature = "server")]
 pub use server::{GoogleAccount, GoogleAccounts, GoogleConfig, GoogleIdentity, google_router};
 
+/// Where the web button records who is signed in before the visitor leaves for
+/// Google, so a guest's account can be kept (see
+/// [`SignInContext`](crate::SignInContext)). Public: a signed-out visitor's
+/// request clears what an earlier one left.
+pub const GOOGLE_PREPARE_PATH: &str = "/api/v1/google_signin_prepare";
+
 /// Where Google, and the Android flow, post the signed ID token. Public: the
 /// guard lets it through because the request is how a visitor becomes
 /// signed in.

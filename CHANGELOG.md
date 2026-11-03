@@ -27,6 +27,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   retirement with a transactional fence against delayed session writes. Apply
   the updated session schema before enabling tracking; encrypted/unknown legacy
   formats fail rather than claiming complete cleanup.
+- Social sign-in can keep a guest's account. `GoogleAccounts` and
+  `AppleAccounts` gain `find_link_or_create`, which also receives a
+  `SignInContext` naming whoever was signed in when the sign-in started; it
+  defaults to `find_or_create`, so existing implementations are unchanged.
+  The web callbacks are cross-site posts the session cookie does not reach, so
+  the routers record that account in a single-use `sign_in_link` before the
+  visitor leaves: Apple's prepare keys it by `state`, and the Google button now
+  posts to the new public `GOOGLE_PREPARE_PATH`, which sets an `HttpOnly`
+  cookie only the callback receives. **Load `SIGN_IN_LINK_SCHEMA`** (or copy
+  it into the app's schema) before deploying: a signed-in visitor's Apple or
+  Google sign-in fails without the table.
 
 ### Documentation
 

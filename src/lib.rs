@@ -118,6 +118,9 @@ mod routes;
 #[cfg(feature = "server")]
 mod session_store;
 
+#[cfg(all(feature = "server", any(feature = "google", feature = "apple")))]
+mod sign_in;
+
 #[cfg(feature = "server")]
 mod user;
 
@@ -137,6 +140,9 @@ pub use routes::PublicRoutes;
 #[cfg(feature = "server")]
 pub use session_store::SurrealSessionPool;
 
+#[cfg(all(feature = "server", any(feature = "google", feature = "apple")))]
+pub use sign_in::SignInContext;
+
 #[cfg(feature = "server")]
 pub use surrealdb_types::{RecordId, RecordIdKey, Table};
 
@@ -147,6 +153,11 @@ pub use user::{AuthSession, AuthSessionLayer, AuthUser, SessionContext, SessionU
 /// attempt in. Load it with [`SESSIONS_SCHEMA`].
 #[cfg(all(feature = "server", feature = "apple"))]
 pub const APPLE_SCHEMA: &str = include_str!("apple.surql");
+
+/// The `sign_in_link` table the Google and Apple routers record who started
+/// a sign-in in (see [`SignInContext`]). Load it with [`SESSIONS_SCHEMA`].
+#[cfg(all(feature = "server", any(feature = "google", feature = "apple")))]
+pub const SIGN_IN_LINK_SCHEMA: &str = include_str!("sign_in_link.surql");
 
 /// The `sessions` table [`SurrealSessionPool`] reads and writes.
 #[cfg(feature = "server")]

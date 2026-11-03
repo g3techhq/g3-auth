@@ -177,6 +177,24 @@ when the account is deleted. Apple needs HTTPS and refuses `localhost`, so try
 the web flow through a tunnel. The `apple` module docs list how each sign-in is
 checked.
 
+### Keeping a guest's account
+
+A guest who taps "Sign in with Google" or Apple should keep what they made.
+Implement `find_link_or_create` beside `find_or_create`: it also gets a
+`SignInContext` whose `signed_in_user` is whoever was signed in when the
+sign-in started. When no account has the identity yet and that account is a
+guest, attach the identity to it (check "is a guest" in the same `UPDATE`) and
+return it with `is_new: false`; when another account has the identity, sign
+into that one.
+
+The web callbacks are cross-site posts the `SameSite=Lax` session cookie does
+not reach, so the routers record who started each sign-in in a single-use
+`sign_in_link` row. Load `g3_auth::SIGN_IN_LINK_SCHEMA` beside
+`SESSIONS_SCHEMA`. The Google button posts to `GOOGLE_PREPARE_PATH` as it
+renders, which sets an `HttpOnly` `g3_google_link` cookie only the callback
+receives; a filter that strips `Set-Cookie` from API replies has to let it
+through.
+
 ### Rate limits
 
 Enable it in the app's `server` feature, not on the dependency, because it implies

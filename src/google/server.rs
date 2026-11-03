@@ -10,13 +10,30 @@ use axum::{
 };
 use surrealdb::{Connection, Surreal};
 
-use super::{GOOGLE_CALLBACK_PATH, GoogleCallback, GoogleSignedIn};
-use crate::{AuthUser, PublicEndpoint, SessionContext};
+use super::{GOOGLE_CALLBACK_PATH, GOOGLE_PREPARE_PATH, GoogleCallback, GoogleSignedIn};
+use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in};
 
 // The callback is how a signed-out visitor becomes signed in, so the guard
 // has to let it through. Registered here, beside the route, so that mounting
 // the router and opening the path are one decision.
 inventory::submit!(PublicEndpoint::new(GOOGLE_CALLBACK_PATH));
+// Public so a signed-out page clears a link a previous visitor of the same
+// browser left behind. Without a session it records nothing.
+inventory::submit!(PublicEndpoint::new(GOOGLE_PREPARE_PATH));
+
+/// Carries the sign-in link's token across Google's cross-site post, which the
+/// session cookie does not reach. `SameSite=None` so it rides along with that
+/// post; `HttpOnly` and scoped to the callback, the only reader.
+const LINK_COOKIE: &str = "g3_google_link";
+
+/// The link behind the cookie expires after an hour too.
+const LINK_MAX_AGE: u32 = 3600;
+
+fn link_cookie(token: &str, max_age: u32) -> String {
+    format!(
+        "{LINK_COOKIE}={token}; Max-Age={max_age}; Path={GOOGLE_CALLBACK_PATH}; HttpOnly; Secure; SameSite=None"
+    )
+}
 
 /// Who Google says the visitor is. Only `subject` is guaranteed; the rest is
 /// whatever the account shares.
@@ -59,6 +76,24 @@ pub trait GoogleAccounts<C: Connection>: Send + Sync + 'static {
         db: &Surreal<C>,
         identity: GoogleIdentity,
     ) -> anyhow::Result<GoogleAccount>;
+
+    /// The account for `identity`, knowing who was signed in when the sign-in
+    /// started. Defaults to [`find_or_create`](Self::find_or_create).
+    ///
+    /// Override it to keep a guest's account: when no account has this
+    /// identity yet and [`SignInContext::signed_in_user`] is a guest, attach
+    /// the identity to that account and return it with `is_new: false`. When
+    /// another account already has the identity, sign into that one and leave
+    /// the guest as it is.
+    async fn find_link_or_create(
+        &self,
+        db: &Surreal<C>,
+        identity: GoogleIdentity,
+        context: SignInContext,
+    ) -> anyhow::Result<GoogleAccount> {
+        let _ = context;
+        self.find_or_create(db, identity).await
+    }
 
     /// Where to send the visitor when the sign-in finishes, or `None` for
     /// [`GoogleConfig`]'s signed-in or new-account path. `return_to` is what the
@@ -135,6 +170,10 @@ struct Inner<C: Connection> {
 /// A browser is redirected to the signed-in (or new-account) path; a request
 /// sending `Accept: application/json`, which is how the Android flow calls it,
 /// gets a [`GoogleSignedIn`] instead.
+///
+/// The web button also posts to [`GOOGLE_PREPARE_PATH`] when it renders, so the
+/// callback knows who was signed in (see [`SignInContext`]). Load
+/// [`SIGN_IN_LINK_SCHEMA`](crate::SIGN_IN_LINK_SCHEMA) for it.
 pub fn google_router<U, C, A>(config: GoogleConfig, accounts: A) -> Router
 where
     U: AuthUser,
@@ -148,12 +187,37 @@ where
     // Google posts `g_csrf_token` as a cookie and a form field, and the
     // receiver has to compare them; without it a page could sign a visitor in
     // as someone else with a token of its own.
-    crate::csrf::protect(
-        Router::new()
-            .route(GOOGLE_CALLBACK_PATH, post(callback::<U, C>))
-            .with_state(inner),
+    let prepare = Router::new().route(GOOGLE_PREPARE_PATH, post(prepare::<U, C>));
+    let callback = crate::csrf::protect(
+        Router::new().route(GOOGLE_CALLBACK_PATH, post(callback::<U, C>)),
         crate::csrf::DoubleSubmit::GOOGLE,
-    )
+    );
+    prepare.merge(callback).with_state(inner)
+}
+
+/// Records who is signed in, for the callback, in a cookie only it is sent. A
+/// signed-out visitor's cookie is cleared instead, so a link left by whoever
+/// used the browser before cannot carry over to the next sign-in.
+async fn prepare<U, C>(context: SessionContext<U, C>) -> Response
+where
+    U: AuthUser,
+    C: Connection,
+{
+    match sign_in::remember(&context.db, &context.session_user, None).await {
+        Ok(token) => {
+            let cookie = match token {
+                Some(token) => link_cookie(&token, LINK_MAX_AGE),
+                None => link_cookie("", 0),
+            };
+            (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+        }
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(header::SET_COOKIE, link_cookie("", 0))],
+            "Could not prepare Google sign-in.",
+        )
+            .into_response(),
+    }
 }
 
 async fn callback<U, C>(
@@ -168,7 +232,18 @@ where
     C: Connection,
 {
     let return_to = query.return_to.filter(|value| value.len() <= MAX_RETURN_TO);
-    let signed_in = match sign_in(&inner, &context, params.credential, return_to.as_deref()).await {
+    let link = crate::csrf::request_cookie(&headers, LINK_COOKIE)
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
+    let signed_in = match sign_in(
+        &inner,
+        &context,
+        params.credential,
+        link.as_deref(),
+        return_to.as_deref(),
+    )
+    .await
+    {
         Ok(signed_in) => signed_in,
         Err(message) => return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
     };
@@ -177,17 +252,24 @@ where
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|accept| accept.contains("application/json"));
-    if wants_json {
+    let mut response = if wants_json {
         Json(signed_in).into_response()
     } else {
         Redirect::to(&signed_in.destination).into_response()
+    };
+    if link.is_some()
+        && let Ok(cleared) = link_cookie("", 0).parse()
+    {
+        response.headers_mut().insert(header::SET_COOKIE, cleared);
     }
+    response
 }
 
 async fn sign_in<U, C>(
     inner: &Inner<C>,
     context: &SessionContext<U, C>,
     credential: String,
+    link: Option<&str>,
     return_to: Option<&str>,
 ) -> Result<GoogleSignedIn, String>
 where
@@ -205,9 +287,16 @@ where
         .await
         .map_err(|error| error.to_string())?;
 
+    // Only once the token checks out, so a forged post cannot use up a link.
+    let recalled = match link {
+        Some(token) => sign_in::recall(&context.db, token)
+            .await
+            .map_err(|error| error.to_string())?,
+        None => None,
+    };
     let account = inner
         .accounts
-        .find_or_create(
+        .find_link_or_create(
             &context.db,
             GoogleIdentity {
                 subject: payload.sub,
@@ -216,6 +305,7 @@ where
                 name: payload.name,
                 picture: payload.picture,
             },
+            SignInContext::resolve(&context.session_user, recalled),
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -246,9 +336,25 @@ mod tests {
     #[test]
     fn the_callback_is_public_because_it_is_how_a_visitor_signs_in() {
         assert!(crate::is_public_endpoint(GOOGLE_CALLBACK_PATH));
+        assert!(crate::is_public_endpoint(GOOGLE_PREPARE_PATH));
         assert!(!crate::is_public_endpoint(
             "/api/v1/google_signin_callback/extra"
         ));
+    }
+
+    #[test]
+    fn the_link_cookie_crosses_the_post_but_reaches_only_the_callback() {
+        let cookie = link_cookie("abc", LINK_MAX_AGE);
+        assert!(cookie.starts_with("g3_google_link=abc;"));
+        for part in [
+            "HttpOnly",
+            "Secure",
+            "SameSite=None",
+            "Path=/api/v1/google_signin_callback",
+        ] {
+            assert!(cookie.contains(part), "{cookie} lacks {part}");
+        }
+        assert!(link_cookie("", 0).contains("Max-Age=0"));
     }
 
     #[test]

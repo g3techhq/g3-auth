@@ -46,6 +46,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The Google callback keeps one ID-token verifier per client id (renewed
+  hourly) instead of building one per request, so Google's certificates are
+  cached rather than fetched for every sign-in.
 - Apple's signing keys are cached for up to an hour instead of fetched on every
   sign-in; a token naming a key the cache lacks fetches them again (at most
   once a minute), so Apple's rotation is still picked up. The Apple HTTP client

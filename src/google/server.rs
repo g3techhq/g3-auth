@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -153,6 +156,49 @@ impl GoogleConfig {
 struct Inner<C: Connection> {
     config: GoogleConfig,
     accounts: Box<dyn GoogleAccounts<C>>,
+    verifier: Verifier,
+}
+
+/// How long one verifier, and the Google certificates it caches, is kept.
+/// Google's own `max-age` usually expires them sooner; this bounds it.
+const VERIFIER_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// The ID-token verifier, kept across requests: it caches Google's signing
+/// certificates, and a new one per request would fetch them every time.
+#[derive(Default)]
+struct Verifier {
+    cached: Mutex<Option<CachedVerifier>>,
+}
+
+struct CachedVerifier {
+    client_id: String,
+    created_at: Instant,
+    client: google_oauth::AsyncClient,
+}
+
+impl Verifier {
+    /// The verifier for `client_id`, made again when the id changes or the
+    /// cached one is older than [`VERIFIER_TTL`].
+    fn client(&self, client_id: &str) -> google_oauth::AsyncClient {
+        let now = Instant::now();
+        let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(verifier) = cached.as_ref()
+            && reusable(&verifier.client_id, verifier.created_at, client_id, now)
+        {
+            return verifier.client.clone();
+        }
+        let client = google_oauth::AsyncClient::new(client_id);
+        *cached = Some(CachedVerifier {
+            client_id: client_id.to_owned(),
+            created_at: now,
+            client: client.clone(),
+        });
+        client
+    }
+}
+
+fn reusable(cached_id: &str, created_at: Instant, client_id: &str, now: Instant) -> bool {
+    cached_id == client_id && now.saturating_duration_since(created_at) < VERIFIER_TTL
 }
 
 /// The route Google posts to. Merge it **before** the session, auth and guard
@@ -183,6 +229,7 @@ where
     let inner = Arc::new(Inner::<C> {
         config,
         accounts: Box::new(accounts),
+        verifier: Verifier::default(),
     });
     // Google posts `g_csrf_token` as a cookie and a form field, and the
     // receiver has to compare them; without it a page could sign a visitor in
@@ -291,7 +338,9 @@ where
         .ok_or("GOOGLE_OAUTH_CLIENT_ID is not configured.")?;
     // Checks the signature, issuer, audience and expiry. The audience is why
     // the web client id must be the one the token was issued for.
-    let payload = google_oauth::AsyncClient::new(client_id)
+    let payload = inner
+        .verifier
+        .client(&client_id)
         .validate_id_token(credential)
         .await
         .map_err(|error| error.to_string())?;
@@ -364,6 +413,20 @@ mod tests {
             assert!(cookie.contains(part), "{cookie} lacks {part}");
         }
         assert!(link_cookie("", 0).contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn the_verifier_is_shared_until_the_client_id_changes_or_it_ages_out() {
+        let start = Instant::now();
+        assert!(reusable("web", start, "web", start));
+        assert!(reusable(
+            "web",
+            start,
+            "web",
+            start + VERIFIER_TTL - Duration::from_secs(1)
+        ));
+        assert!(!reusable("web", start, "web", start + VERIFIER_TTL));
+        assert!(!reusable("web", start, "other", start));
     }
 
     #[test]

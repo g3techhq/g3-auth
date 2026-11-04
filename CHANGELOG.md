@@ -46,6 +46,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The Google and Apple callbacks renew the session id explicitly when they
+  sign someone in, so a native client's existing session (a guest's, or one
+  planted before sign-in) never becomes the signed-in one. axum_session_auth
+  0.20's `login_user` already renews it; a test now pins that the id changes
+  and the old one signs nobody in.
 - The Google callback keeps one ID-token verifier per client id (renewed
   hourly) instead of building one per request, so Google's certificates are
   cached rather than fetched for every sign-in.

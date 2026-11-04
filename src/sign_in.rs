@@ -19,7 +19,7 @@ use serde::Deserialize;
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::SurrealValue;
 
-use crate::{AuthUser, SessionUser};
+use crate::{AuthSession, AuthUser, SessionUser};
 
 /// What a provider sign-in knows about the visitor besides the provider's
 /// identity.
@@ -50,6 +50,24 @@ impl SignInContext {
             signed_in_user: from_session.or(recalled),
         }
     }
+}
+
+/// Signs `user_id` in on this request's session under a **new session id**,
+/// and keeps it signed in across browser restarts.
+///
+/// A native client's callback carries the session it already had (a guest's,
+/// or one planted before sign-in), so keeping that id would let whoever knows
+/// it share the signed-in session. `login_user` renews the id in
+/// axum_session_auth 0.20; renewing here as well keeps that guarantee from
+/// resting on an upstream detail. Renewing twice is the same as once: it only
+/// flags the session, and the session layer swaps the id after the handler.
+pub(crate) fn start_session<U: AuthUser, C: Connection>(
+    auth_session: &AuthSession<U, C>,
+    user_id: String,
+) {
+    auth_session.login_user(user_id);
+    auth_session.session.renew();
+    auth_session.remember_user(true);
 }
 
 #[derive(Deserialize, SurrealValue)]
@@ -172,6 +190,129 @@ mod tests {
             .unwrap();
         assert_eq!(left.len(), 1, "issuing sweeps what expired");
         assert_ne!(left[0], "old");
+    }
+
+    /// The session id a response sets, if any.
+    fn set_session_id(response: &axum::response::Response) -> Option<String> {
+        response
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find_map(|cookie| {
+                cookie
+                    .strip_prefix("session=")
+                    .map(|rest| rest.split(';').next().unwrap_or_default().to_owned())
+            })
+            .filter(|id| !id.is_empty())
+    }
+
+    #[tokio::test]
+    async fn a_social_sign_in_moves_the_session_to_a_new_id() {
+        use std::sync::Arc;
+
+        use axum::{Router, body::Body, extract::Extension, http::Request, routing::get};
+        use axum_session::{SessionConfig, SessionLayer, SessionStore};
+        use tower::ServiceExt;
+
+        use crate::{AuthSessionLayer, SessionContext, SurrealSessionPool};
+
+        let db = Arc::new(database().await);
+        db.query(crate::SESSIONS_SCHEMA)
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        db.query("CREATE user:guest1 SET display_name = 'Guest'; CREATE user:member1 SET display_name = 'Member';")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let store = SessionStore::new(
+            Some(SurrealSessionPool::new(Arc::clone(&db))),
+            SessionConfig::default().with_secure(false),
+        )
+        .await
+        .unwrap();
+
+        async fn guest(context: SessionContext<TestUser, Db>) -> &'static str {
+            // A guest session, as a native client holds before a provider
+            // sign-in: the id an attacker could have planted or read.
+            context.auth_session.login_user("guest1".to_owned());
+            "guest"
+        }
+        async fn social(context: SessionContext<TestUser, Db>) -> &'static str {
+            start_session(&context.auth_session, "member1".to_owned());
+            "signed in"
+        }
+        async fn whoami(context: SessionContext<TestUser, Db>) -> String {
+            context.session_user.id
+        }
+
+        let app = Router::new()
+            .route("/guest", get(guest))
+            .route("/social", get(social))
+            .route("/whoami", get(whoami))
+            .layer(Extension(Arc::clone(&db)))
+            .layer(AuthSessionLayer::<TestUser, Db>::new(Some(Arc::clone(&db))))
+            .layer(SessionLayer::new(store));
+
+        let request = |path: &str, session: Option<&str>| {
+            let mut request = Request::builder().uri(path);
+            if let Some(session) = session {
+                request = request.header("cookie", format!("session={session}"));
+            }
+            request.body(Body::empty()).unwrap()
+        };
+        let body = |response: axum::response::Response| async move {
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+
+        let guest_response = app.clone().oneshot(request("/guest", None)).await.unwrap();
+        let before = set_session_id(&guest_response).expect("the guest got a session");
+        assert_eq!(
+            body(
+                app.clone()
+                    .oneshot(request("/whoami", Some(&before)))
+                    .await
+                    .unwrap()
+            )
+            .await,
+            "guest1"
+        );
+
+        let signed_in = app
+            .clone()
+            .oneshot(request("/social", Some(&before)))
+            .await
+            .unwrap();
+        let after = set_session_id(&signed_in).expect("sign-in sets the session cookie");
+        assert_ne!(after, before, "the session id is renewed on sign-in");
+
+        assert_eq!(
+            body(
+                app.clone()
+                    .oneshot(request("/whoami", Some(&after)))
+                    .await
+                    .unwrap()
+            )
+            .await,
+            "member1"
+        );
+        assert_eq!(
+            body(
+                app.clone()
+                    .oneshot(request("/whoami", Some(&before)))
+                    .await
+                    .unwrap()
+            )
+            .await,
+            "",
+            "the old id signs nobody in"
+        );
     }
 
     #[test]

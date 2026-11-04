@@ -601,8 +601,8 @@ where
         .await
         .map_err(|error| error.to_string())?;
 
-    context.auth_session.login_user(account.user_id);
-    context.auth_session.remember_user(true);
+    // A new session id: a native callback arrives with the session it had.
+    sign_in::start_session(&context.auth_session, account.user_id);
     let destination = inner
         .accounts
         .destination(account.is_new, challenge.return_to.as_deref())

@@ -9,6 +9,7 @@ features = ["server"]
 ignore = [
     { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained; via surrealdb-core -> surrealmx" },
     { id = "RUSTSEC-2023-0071", reason = "rsa timing side channel, no fix upstream; via surrealdb-core -> jsonwebtoken, not used for decryption here" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 timing variability, fixed only in 0.7; via jsonwebtoken -> p256 (Apple client-secret signing) and surrealdb-core. Revisit when jsonwebtoken moves to elliptic-curve 0.14" },
 ]
 
 [licenses]

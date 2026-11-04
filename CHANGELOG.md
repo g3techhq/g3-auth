@@ -24,6 +24,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `g3_auth::forget_native_session()` (and `forget_native_cookies` for renamed
+  cookies) removes the session cookie `init` persisted in the Keychain,
+  Keystore or OS keyring, for an app to call after deleting the account. It
+  does nothing on the web and the server. The crate docs list g3-auth's part
+  of an account deletion.
 - Google ID tokens from the web button carry a single-use nonce.
   `GOOGLE_PREPARE_PATH` now answers `200` with a `GooglePrepared { nonce }`
   (it answered `204`), the button passes the nonce to Google (asking for a

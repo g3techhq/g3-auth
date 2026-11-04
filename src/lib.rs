@@ -82,6 +82,25 @@
 //! SurrealDB). Without it, [`public`] and [`PublicRoutes`] still compile, so
 //! the same code builds for web and mobile.
 //!
+//! # Deleting an account
+//!
+//! g3-auth's part of an account deletion, beside the app's own data:
+//!
+//! - **Sessions on every device**: with account tracking on,
+//!   `SurrealSessionPool::retire_account_sessions` removes the account's
+//!   stored sessions and keeps a delayed response from saving one again.
+//! - **Apple**: revoke the stored refresh token with `apple::revoke_token`
+//!   (App Store guideline 5.1.1(v)).
+//! - **Sign-in links**: delete the account's `sign_in_link` rows
+//!   (`DELETE sign_in_link WHERE user = $key`); they expire within the hour
+//!   anyway.
+//! - **The app on the phone**: call [`forget_native_session`] after the server
+//!   answers, so the Keychain or Keystore copy of the session cookie goes too.
+//!   Anything the app stored itself through g3-native-plugins is cleared with
+//!   `g3_native_plugins::clear_storage()`. g3-auth does not call it for you:
+//!   on the web it empties the whole origin's `localStorage`, which is the
+//!   app's call to make.
+//!
 //! # What the guard does not cover
 //!
 //! A server function called during server-side rendering runs directly,
@@ -196,6 +215,49 @@ pub fn init() {
     dioxus_cookie::init();
 }
 
+/// Forgets the session a phone or desktop app keeps between launches: the
+/// session cookie [`init`] persists in the Keychain (iOS, macOS), the
+/// Keystore-encrypted store (Android) or the OS keyring. Call it once the
+/// server has deleted the account (or signed the visitor out), so the next
+/// launch starts signed out even if the server's reply never cleared the
+/// cookie. Does nothing on the web and the server, where the server's
+/// `Set-Cookie` clears the browser's copy, and without `mobile` or `desktop`.
+///
+/// ```ignore
+/// delete_account().await?;
+/// g3_auth::forget_native_session()?;
+/// ```
+///
+/// Clears axum_session's default cookie names, `session` and `store`; an app
+/// that renamed them (`SessionConfig::with_session_name`) calls
+/// [`forget_native_cookies`] with its names. It only touches what g3-auth
+/// stores: data the app kept through g3-native-plugins is the app's to clear
+/// with `g3_native_plugins::clear_storage()` (on the web that empties the
+/// origin's whole `localStorage`, so g3-auth never calls it), and the
+/// account's Apple grant is revoked on the server (`apple::revoke_token`).
+///
+/// # Errors
+///
+/// When the cookie store cannot be written, or [`init`] was not called.
+pub fn forget_native_session() -> Result<(), String> {
+    forget_native_cookies(&["session", "store"])
+}
+
+/// [`forget_native_session`] for cookies with other names.
+///
+/// # Errors
+///
+/// When the cookie store cannot be written, or [`init`] was not called.
+pub fn forget_native_cookies(names: &[&str]) -> Result<(), String> {
+    #[cfg(any(feature = "mobile", feature = "desktop"))]
+    for name in names {
+        dioxus_cookie::clear(name).map_err(|error| error.message)?;
+    }
+    #[cfg(not(any(feature = "mobile", feature = "desktop")))]
+    let _ = names;
+    Ok(())
+}
+
 /// Support for the code the macros generate. Not public API.
 #[doc(hidden)]
 pub mod __private {
@@ -225,4 +287,13 @@ macro_rules! __g3_auth_public_endpoint {
 #[cfg(not(feature = "server"))]
 macro_rules! __g3_auth_public_endpoint {
     ($path:literal) => {};
+}
+
+#[cfg(all(test, not(any(feature = "mobile", feature = "desktop"))))]
+mod tests {
+    #[test]
+    fn forgetting_the_native_session_is_a_no_op_without_a_native_store() {
+        assert_eq!(super::forget_native_session(), Ok(()));
+        assert_eq!(super::forget_native_cookies(&["custom"]), Ok(()));
+    }
 }

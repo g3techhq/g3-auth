@@ -91,6 +91,15 @@ fn main() {
 }
 ```
 
+When an account is deleted, call `g3_auth::forget_native_session()` once the
+server has answered: it removes the session cookie `init` persisted in the
+Keychain or Keystore, so the next launch starts signed out even if the server's
+reply did not clear it. It does nothing on the web. Data the app stored itself
+through g3-native-plugins is the app's to clear with
+`g3_native_plugins::clear_storage()`; g3-auth does not call it, because on the
+web it empties the origin's whole `localStorage`. The crate docs list the
+server's side of a deletion.
+
 ### Sign in with Google
 
 ```toml

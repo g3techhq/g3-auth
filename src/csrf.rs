@@ -69,6 +69,10 @@ where
 }
 
 /// The value of the cookie `name` a request carries, if any.
+#[cfg_attr(
+    not(feature = "google"),
+    allow(dead_code, reason = "only Google sign-in reads a cookie so far")
+)]
 pub(crate) fn request_cookie<'a>(
     headers: &'a axum::http::HeaderMap,
     name: &str,

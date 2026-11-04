@@ -52,10 +52,7 @@ impl DoubleSubmit {
     /// (which a layer cannot wrap): `headers` are the request's and `field` is
     /// the form field's value. Same rule as [`protect`].
     pub fn verify(self, headers: &axum::http::HeaderMap, field: Option<&str>) -> bool {
-        let cookie = headers
-            .get(header::COOKIE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|header| cookie_value(header, self.cookie));
+        let cookie = request_cookie(headers, self.cookie);
         allowed(headers.contains_key(header::ORIGIN), cookie, field)
     }
 }
@@ -68,11 +65,8 @@ where
     router.layer(axum::middleware::from_fn_with_state(rule, double_submit))
 }
 
-/// The value of the cookie `name` a request carries, if any.
-#[cfg_attr(
-    not(feature = "google"),
-    allow(dead_code, reason = "only Google sign-in reads a cookie so far")
-)]
+/// The value of the cookie `name` a request carries, if any. Reads every
+/// `Cookie` header: HTTP/2 lets a client send each cookie in its own.
 pub(crate) fn request_cookie<'a>(
     headers: &'a axum::http::HeaderMap,
     name: &str,
@@ -115,11 +109,7 @@ pub async fn double_submit(
     let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let cookie = parts
-        .headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|header| cookie_value(header, rule.cookie));
+    let cookie = request_cookie(&parts.headers, rule.cookie);
     let field = form_value(&bytes, rule.field);
     if !allowed(
         parts.headers.contains_key(header::ORIGIN),
@@ -172,6 +162,22 @@ mod tests {
             DoubleSubmit::GOOGLE.verify(&HeaderMap::new(), None),
             "native: no Origin"
         );
+    }
+
+    #[test]
+    fn the_cookie_is_found_in_any_cookie_header() {
+        use axum::http::{HeaderMap, HeaderValue};
+
+        // HTTP/2 clients may send every cookie in a header of its own.
+        let mut split = HeaderMap::new();
+        split.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://appleid.apple.com"),
+        );
+        split.append(header::COOKIE, HeaderValue::from_static("session=s"));
+        split.append(header::COOKIE, HeaderValue::from_static("apple_state=t"));
+        assert!(DoubleSubmit::APPLE.verify(&split, Some("t")));
+        assert!(!DoubleSubmit::APPLE.verify(&split, Some("other")));
     }
 
     #[test]

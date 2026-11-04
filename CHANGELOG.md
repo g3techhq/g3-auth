@@ -52,6 +52,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Google callback no longer answers a failed sign-in with the reason
   (a database error, or the app's own `GoogleAccounts` error). It logs it,
   as the Apple callback does, and answers with a fixed message.
+- The sign-in CSRF check reads every `Cookie` header. An HTTP/2 client may
+  send each cookie in a header of its own, and a state cookie outside the
+  first one was taken as missing, which refused a genuine sign-in.
 
 ### Documentation
 

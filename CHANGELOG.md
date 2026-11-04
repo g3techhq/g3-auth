@@ -49,6 +49,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   platform with no flow. It drew Google's web button inside the app's
   WebView, whose origin Google cannot register and where it refuses to sign
   anyone in. Leave the button out of iOS screens.
+- The Google callback no longer answers a failed sign-in with the reason
+  (a database error, or the app's own `GoogleAccounts` error). It logs it,
+  as the Apple callback does, and answers with a fixed message.
 
 ### Documentation
 

@@ -245,7 +245,16 @@ where
     .await
     {
         Ok(signed_in) => signed_in,
-        Err(message) => return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+        Err(message) => {
+            // The reason can be a database error or the app's own; keep it in
+            // the log, not the page.
+            eprintln!("Sign in with Google failed: {message}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Sign in with Google could not be completed.",
+            )
+                .into_response();
+        }
     };
 
     let wants_json = headers

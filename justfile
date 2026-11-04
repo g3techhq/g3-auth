@@ -24,6 +24,11 @@ check:
     cargo check --target wasm32-unknown-unknown --features "google apple record-id"
     cargo check --manifest-path macros/Cargo.toml
 
+# The iOS buttons, which no other target compiles. Needs a Mac and the
+# aarch64-apple-ios-sim target.
+check-ios:
+    cargo clippy --no-deps --target aarch64-apple-ios-sim --features "google apple mobile record-id" -- -D warnings
+
 lint:
     cargo clippy --all-targets --no-deps --features server
     cargo clippy --manifest-path macros/Cargo.toml --all-targets --no-deps

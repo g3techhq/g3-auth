@@ -39,6 +39,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it into the app's schema) before deploying: a signed-in visitor's Apple or
   Google sign-in fails without the table.
 
+### Fixed
+
+- Sign in with Apple on iOS no longer reports "cancelled" the moment the
+  sheet opens. g3-native-plugins 0.4 marks the attempt as awaiting only once
+  the main queue opens the sheet, so the button's first check, made straight
+  after starting it, read "idle"; the button now waits before its first check.
+
 ### Documentation
 
 - Require disabling the upstream user cache when deleted or filtered accounts

@@ -96,6 +96,11 @@ async fn native_sign_in(
         .start_apple_auth(&challenge.state, &challenge.nonce)?;
     let start = std::time::Instant::now();
     let credential = loop {
+        // Sleep first: g3-native-plugins 0.4 marks the attempt as awaiting
+        // only once the main queue opens the sheet, which need not have
+        // happened yet. Asking before that reads "idle" and reports a
+        // cancellation while the sheet is still opening.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         if start.elapsed() >= std::time::Duration::from_secs(120) {
             return Err("Sign in with Apple timed out.".to_string());
         }
@@ -106,7 +111,6 @@ async fn native_sign_in(
                 .poll_auth_result()?
                 .ok_or_else(|| "Sign in with Apple was cancelled.".to_string())?;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
 
     let response = client

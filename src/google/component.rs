@@ -144,14 +144,49 @@ fn google_logo() -> Element {
     }
 }
 
+/// Asks the server for the single-use nonce the ID token is to carry, as the
+/// web button does. `None` on any failure (an older server answering `204`, no
+/// `google_nonce` table, no network): the sign-in then goes ahead without a
+/// nonce, which the server accepts unless it requires one.
+#[cfg(target_os = "android")]
+async fn prepare_nonce() -> Option<String> {
+    let client = dioxus::fullstack::GLOBAL_REQUEST_CLIENT.get()?;
+    let response = client
+        .post(format!(
+            "{}{}",
+            dioxus::fullstack::get_server_url(),
+            super::GOOGLE_PREPARE_PATH
+        ))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    let body = response.text().await.ok()?;
+    serde_json::from_str::<super::GooglePrepared>(&body)
+        .ok()?
+        .nonce
+        .filter(|nonce| !nonce.is_empty())
+}
+
 /// Asks the system for a Google ID token and waits for the answer, the same
-/// start-and-poll the native plugin documents.
+/// start-and-poll the native plugin documents. With a `nonce`, Credential
+/// Manager signs it into the token, so the server can refuse a replay.
 #[cfg(target_os = "android")]
 async fn native_credential(
     plugins: &mut g3_native_plugins::NativePlugins,
     client_id: &str,
+    nonce: Option<&str>,
 ) -> Result<String, String> {
-    plugins.auth.write().start_google_auth(client_id)?;
+    match nonce {
+        Some(nonce) => plugins
+            .auth
+            .write()
+            .start_google_auth_with_nonce(client_id, nonce)?,
+        None => plugins.auth.write().start_google_auth(client_id)?,
+    }
 
     let start = std::time::Instant::now();
     let timeout = std::time::Duration::from_secs(120);
@@ -265,7 +300,9 @@ pub fn GoogleSignIn(
             let return_to = return_to.clone();
             spawn(async move {
                 let result = async {
-                    let credential = native_credential(&mut plugins, &client_id).await?;
+                    let nonce = prepare_nonce().await;
+                    let credential =
+                        native_credential(&mut plugins, &client_id, nonce.as_deref()).await?;
                     post_credential(credential, return_to).await
                 }
                 .await;
@@ -380,6 +417,11 @@ mod tests {
             "const WEB_BUTTON: bool = !cfg!(any(target_os = \"android\", target_os = \"ios\"))"
         ));
         assert!(source.contains("start_google_auth(client_id)"));
+        // A nonce from the prepare request when the server issues one, and
+        // the plain start (no nonce) when it does not.
+        assert!(source.contains("start_google_auth_with_nonce(client_id, nonce)"));
+        assert!(source.contains("let nonce = prepare_nonce().await;"));
+        assert!(source.contains("if response.status().as_u16() != 200 {\n        return None;"));
         assert!(source.contains("super::GOOGLE_CALLBACK_PATH"));
         assert!(
             source.contains("if WEB_BUTTON {\n            let _ = document::eval(RENDER_SCRIPT);")

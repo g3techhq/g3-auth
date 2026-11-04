@@ -23,10 +23,11 @@
 //! renewed by the page well before then) and hands it to Google, which signs
 //! it into the ID token. The callback consumes it, so a token captured on the
 //! way cannot be posted again. A token without a nonce is still accepted
-//! unless [`GoogleConfig::require_nonce`] is on: the Android flow cannot ask
-//! for one yet (the native plugin's Credential Manager request takes no
-//! nonce), nor can a page built before this release. Turn it on for a
-//! web-only app once every client sends one.
+//! unless [`GoogleConfig::require_nonce`] is on. The Android button asks
+//! for a nonce the same way and hands it to Credential Manager; it signs in
+//! without one when the server issues none. Builds of an app from before
+//! nonces, and pages from before this release, send none either: turn
+//! `require_nonce` on once every client in use sends one.
 //!
 //! The client id is the **web** OAuth client's, public, and read from the
 //! `GOOGLE_OAUTH_CLIENT_ID` environment variable: at build time by the

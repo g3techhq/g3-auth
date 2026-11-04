@@ -24,6 +24,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- On Android, the Google button asks `GOOGLE_PREPARE_PATH` for a nonce and
+  passes it to Credential Manager (g3-native-plugins'
+  `start_google_auth_with_nonce`), so native ID tokens are single use too. If
+  the prepare request fails or the server issues no nonce, it signs in without
+  one, as before.
 - `g3_auth::forget_native_session()` (and `forget_native_cookies` for renamed
   cookies) removes the session cookie `init` persisted in the Keychain,
   Keystore or OS keyring, for an app to call after deleting the account. It

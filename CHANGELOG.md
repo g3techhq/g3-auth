@@ -24,6 +24,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Google ID tokens from the web button carry a single-use nonce.
+  `GOOGLE_PREPARE_PATH` now answers `200` with a `GooglePrepared { nonce }`
+  (it answered `204`), the button passes the nonce to Google (asking for a
+  fresh one every 45 minutes while it is on the page), and the callback
+  consumes it, so a captured token cannot be replayed. A token whose nonce was
+  not issued or was already used is refused. **Load the new `GOOGLE_SCHEMA`**
+  (the `google_nonce` table); without it, in a database that refuses undefined
+  tables, the button signs in without a nonce as before. Tokens with no nonce
+  (Android, older pages) are still accepted unless
+  `GoogleConfig::require_nonce(true)`.
 - `record-id` feature: `g3_auth::RecordId`, `RecordIdKey` and `Table`.
   SurrealDB's types on the server; on web and mobile, copies with the same
   JSON and CBOR encoding that only model string, number and UUID keys, so the

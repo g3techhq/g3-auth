@@ -137,6 +137,15 @@ Cloud project, or the system flow returns no token.
 The callback checks Google's `g_csrf_token` (cookie against form field) for you,
 so a page cannot sign a visitor in with a token of its own.
 
+Load `g3_auth::GOOGLE_SCHEMA` too: the web button gets a single-use nonce from
+`GOOGLE_PREPARE_PATH`, Google signs it into the ID token, and the callback uses
+it up, so a captured token cannot be posted again. A token carrying a nonce the
+server did not issue, or already used, is refused. Tokens without one (the
+Android flow, whose Credential Manager request takes no nonce yet, and pages
+built before this) still sign in unless you set
+`GoogleConfig::require_nonce(true)`, which suits a web-only app. Rate-limit
+`GOOGLE_PREPARE_PATH` like Apple's prepare: each call stores a nonce.
+
 ### Sign in with Apple
 
 ```toml

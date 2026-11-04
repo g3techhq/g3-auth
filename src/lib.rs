@@ -154,6 +154,13 @@ pub use user::{AuthSession, AuthSessionLayer, AuthUser, SessionContext, SessionU
 #[cfg(all(feature = "server", feature = "apple"))]
 pub const APPLE_SCHEMA: &str = include_str!("apple.surql");
 
+/// The `google_nonce` table [`google::google_router`] keeps each web
+/// sign-in's single-use nonce in. Load it with [`SESSIONS_SCHEMA`]. Without it
+/// (in a database that refuses undefined tables) the web button signs in
+/// without a nonce, as before.
+#[cfg(all(feature = "server", feature = "google"))]
+pub const GOOGLE_SCHEMA: &str = include_str!("google.surql");
+
 /// The `sign_in_link` table the Google and Apple routers record who started
 /// a sign-in in (see [`SignInContext`]). Load it with [`SESSIONS_SCHEMA`].
 #[cfg(all(feature = "server", any(feature = "google", feature = "apple")))]

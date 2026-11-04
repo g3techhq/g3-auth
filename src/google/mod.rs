@@ -16,6 +16,18 @@
 //!     .layer(..);
 //! ```
 //!
+//! # Replay protection
+//!
+//! The web button asks [`GOOGLE_PREPARE_PATH`] for a single-use nonce (kept
+//! for an hour in the [`GOOGLE_SCHEMA`](crate::GOOGLE_SCHEMA) table, and
+//! renewed by the page well before then) and hands it to Google, which signs
+//! it into the ID token. The callback consumes it, so a token captured on the
+//! way cannot be posted again. A token without a nonce is still accepted
+//! unless [`GoogleConfig::require_nonce`] is on: the Android flow cannot ask
+//! for one yet (the native plugin's Credential Manager request takes no
+//! nonce), nor can a page built before this release. Turn it on for a
+//! web-only app once every client sends one.
+//!
 //! The client id is the **web** OAuth client's, public, and read from the
 //! `GOOGLE_OAUTH_CLIENT_ID` environment variable: at build time by the
 //! client (see [`client_id`]) and at run time by the server. Android needs an
@@ -39,6 +51,17 @@ pub use server::{GoogleAccount, GoogleAccounts, GoogleConfig, GoogleIdentity, go
 /// [`SignInContext`](crate::SignInContext)). Public: a signed-out visitor's
 /// request clears what an earlier one left.
 pub const GOOGLE_PREPARE_PATH: &str = "/api/v1/google_signin_prepare";
+
+/// What [`GOOGLE_PREPARE_PATH`] answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GooglePrepared {
+    /// The single-use nonce the ID token must carry, which the web button
+    /// hands to Google. `None` when the server could not issue one (no
+    /// [`GOOGLE_SCHEMA`](crate::GOOGLE_SCHEMA) table); the sign-in then goes
+    /// ahead without a nonce unless [`GoogleConfig::require_nonce`] is on.
+    #[serde(default)]
+    pub nonce: Option<String>,
+}
 
 /// Where Google, and the Android flow, post the signed ID token. Public: the
 /// guard lets it through because the request is how a visitor becomes

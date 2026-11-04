@@ -14,34 +14,51 @@ const CONTAINER_ID: &str = "g3-google-signin";
 ///
 /// Google's post is cross-site, so the session cookie does not reach the
 /// callback. The prepare request, same-site, tells the server who is signed
-/// in (a guest keeps their account) or clears what an earlier visitor left.
+/// in (a guest keeps their account) or clears what an earlier visitor left,
+/// and answers with the single-use nonce Google signs into the token. The
+/// nonce lasts an hour, so a page left open asks for a fresh one (and draws
+/// the button again) every 45 minutes. A server without nonces answers 204,
+/// and the button is drawn without one.
 const RENDER_SCRIPT: &str = r#"
 (() => {
     const container = document.getElementById("g3-google-signin");
-    if (!container || container.dataset.rendered === "true") return;
+    if (!container || container.dataset.rendered) return;
+    container.dataset.rendered = "pending";
 
-    fetch("/api/v1/google_signin_prepare", { method: "POST" })
-        .catch((error) => console.error("[g3-auth] Could not prepare Google sign-in", error));
+    const prepare = () => fetch("/api/v1/google_signin_prepare", { method: "POST" })
+        .then((response) => (response.status === 200 ? response.json() : {}))
+        .catch((error) => {
+            console.error("[g3-auth] Could not prepare Google sign-in", error);
+            return {};
+        });
+    let prepared = prepare();
 
-    const renderButton = () => {
+    const draw = async () => {
         if (!window.google?.accounts?.id) {
             console.error("[g3-auth] Google Identity Services did not initialize");
+            delete container.dataset.rendered;
             return;
         }
         const clientId = container.dataset.clientId;
         if (!clientId) {
             console.error("[g3-auth] Google OAuth client ID is not configured");
+            delete container.dataset.rendered;
             return;
         }
+        const { nonce } = (await prepared) || {};
         const loginUri = new URL("/api/v1/google_signin_callback", window.location.origin);
         if (container.dataset.returnTo) {
             loginUri.searchParams.set("return_to", container.dataset.returnTo);
         }
-        google.accounts.id.initialize({
+        const config = {
             client_id: clientId,
             ux_mode: "redirect",
             login_uri: loginUri.href,
-        });
+        };
+        if (typeof nonce === "string" && nonce) {
+            config.nonce = nonce;
+        }
+        google.accounts.id.initialize(config);
         // The button matches the page: the app's color-scheme where it names
         // one, otherwise the system's. g3-ui's AppWrapper sets the app's
         // scheme on the root element; the wrappers around the button (ours,
@@ -61,8 +78,18 @@ const RENDER_SCRIPT: &str = r#"
         container.dataset.rendered = "true";
     };
 
+    // Before the nonce's hour is up, while the button is on the page.
+    const refresh = setInterval(() => {
+        if (!container.isConnected) {
+            clearInterval(refresh);
+            return;
+        }
+        prepared = prepare();
+        draw();
+    }, 45 * 60 * 1000);
+
     if (window.google?.accounts?.id) {
-        renderButton();
+        draw();
         return;
     }
     let script = document.getElementById("google-identity-services");
@@ -74,10 +101,13 @@ const RENDER_SCRIPT: &str = r#"
         script.defer = true;
         document.head.appendChild(script);
     }
-    script.addEventListener("load", renderButton, { once: true });
+    script.addEventListener("load", draw, { once: true });
     script.addEventListener(
         "error",
-        () => console.error("[g3-auth] Failed to load Google Identity Services"),
+        () => {
+            console.error("[g3-auth] Failed to load Google Identity Services");
+            delete container.dataset.rendered;
+        },
         { once: true },
     );
 })();
@@ -318,6 +348,18 @@ mod tests {
             "fetch(\"{}\", {{ method: \"POST\" }})",
             super::super::GOOGLE_PREPARE_PATH
         )));
+    }
+
+    #[test]
+    fn the_web_button_hands_google_the_servers_nonce() {
+        let script = super::RENDER_SCRIPT;
+        assert!(script.contains("const { nonce } = (await prepared) || {};"));
+        assert!(script.contains("config.nonce = nonce;"));
+        assert!(script.contains("google.accounts.id.initialize(config);"));
+        // A server without nonces answers 204, which has no JSON to read.
+        assert!(script.contains("response.status === 200 ? response.json() : {}"));
+        // A fresh nonce before the server's hour runs out.
+        assert!(script.contains("45 * 60 * 1000"));
     }
 
     #[test]

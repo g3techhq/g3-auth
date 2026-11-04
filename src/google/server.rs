@@ -12,8 +12,11 @@ use axum::{
     routing::post,
 };
 use surrealdb::{Connection, Surreal};
+use surrealdb_types::SurrealValue;
 
-use super::{GOOGLE_CALLBACK_PATH, GOOGLE_PREPARE_PATH, GoogleCallback, GoogleSignedIn};
+use super::{
+    GOOGLE_CALLBACK_PATH, GOOGLE_PREPARE_PATH, GoogleCallback, GooglePrepared, GoogleSignedIn,
+};
 use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in};
 
 // The callback is how a signed-out visitor becomes signed in, so the guard
@@ -122,6 +125,7 @@ pub struct GoogleConfig {
     client_id: Option<String>,
     signed_in_path: String,
     new_account_path: String,
+    require_nonce: bool,
 }
 
 impl GoogleConfig {
@@ -134,7 +138,18 @@ impl GoogleConfig {
             client_id: None,
             signed_in_path: signed_in_path.into(),
             new_account_path: new_account_path.into(),
+            require_nonce: false,
         }
+    }
+
+    /// Refuse an ID token that carries no nonce. Off by default: the Android
+    /// flow cannot send one yet, nor can a page built before nonces. A token
+    /// that does carry one must always match a live, unused nonce, whatever
+    /// this says. See the [module](super) docs.
+    #[must_use]
+    pub fn require_nonce(mut self, required: bool) -> Self {
+        self.require_nonce = required;
+        self
     }
 
     /// Trust this web client id instead of reading `GOOGLE_OAUTH_CLIENT_ID`.
@@ -244,7 +259,8 @@ where
 
 /// Records who is signed in, for the callback, in a cookie only it is sent. A
 /// signed-out visitor's cookie is cleared instead, so a link left by whoever
-/// used the browser before cannot carry over to the next sign-in.
+/// used the browser before cannot carry over to the next sign-in. Answers
+/// with the nonce the ID token is to carry ([`GooglePrepared`]).
 async fn prepare<U, C>(context: SessionContext<U, C>) -> Response
 where
     U: AuthUser,
@@ -256,7 +272,23 @@ where
                 Some(token) => link_cookie(&token, LINK_MAX_AGE),
                 None => link_cookie("", 0),
             };
-            (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+            let nonce = issue_nonce(&context.db).await.unwrap_or_else(|error| {
+                // Best effort, so an app that has not loaded GOOGLE_SCHEMA
+                // into a strict database still signs in. Said once.
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    eprintln!(
+                        "g3-auth: Google sign-in runs without a nonce; load GOOGLE_SCHEMA ({error})"
+                    );
+                });
+                None
+            });
+            (
+                StatusCode::OK,
+                [(header::SET_COOKIE, cookie)],
+                Json(GooglePrepared { nonce }),
+            )
+                .into_response()
         }
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -264,6 +296,44 @@ where
             "Could not prepare Google sign-in.",
         )
             .into_response(),
+    }
+}
+
+/// Issues a nonce, sweeping the ones that expired.
+async fn issue_nonce<C: Connection>(db: &Surreal<C>) -> surrealdb::Result<Option<String>> {
+    db.query(
+        "DELETE google_nonce WHERE expires_at < time::now(); \
+         CREATE google_nonce SET nonce = rand::string(40), expires_at = time::now() + 1h \
+         RETURN VALUE nonce;",
+    )
+    .await?
+    .take::<Option<String>>(1)
+}
+
+#[derive(serde::Deserialize, SurrealValue)]
+struct IssuedNonce {
+    nonce: String,
+}
+
+/// Uses up `nonce`. Single use: a replayed or expired one finds nothing.
+async fn consume_nonce<C: Connection>(db: &Surreal<C>, nonce: &str) -> surrealdb::Result<bool> {
+    Ok(!db
+        .query(
+            "DELETE google_nonce WHERE nonce = $nonce AND expires_at > time::now() RETURN BEFORE",
+        )
+        .bind(("nonce", nonce.to_owned()))
+        .await?
+        .take::<Vec<IssuedNonce>>(0)?
+        .is_empty())
+}
+
+/// The nonce a verified token carries, if it has to be checked; an error when
+/// it has none and one is required.
+fn nonce_to_check(nonce: Option<&str>, required: bool) -> Result<Option<&str>, String> {
+    match nonce.filter(|nonce| !nonce.is_empty()) {
+        Some(nonce) => Ok(Some(nonce)),
+        None if required => Err("The Google ID token carries no nonce.".into()),
+        None => Ok(None),
     }
 }
 
@@ -345,6 +415,16 @@ where
         .await
         .map_err(|error| error.to_string())?;
 
+    // A nonce the token carries must be one this server issued and nobody
+    // has used: that is what stops a captured token being posted again.
+    if let Some(nonce) = nonce_to_check(payload.nonce.as_deref(), inner.config.require_nonce)?
+        && !consume_nonce(&context.db, nonce)
+            .await
+            .map_err(|error| error.to_string())?
+    {
+        return Err("The Google sign-in's nonce expired or was already used.".into());
+    }
+
     // Only once the token checks out, so a forged post cannot use up a link.
     let recalled = match link {
         Some(token) => sign_in::recall(&context.db, token)
@@ -413,6 +493,72 @@ mod tests {
             assert!(cookie.contains(part), "{cookie} lacks {part}");
         }
         assert!(link_cookie("", 0).contains("Max-Age=0"));
+    }
+
+    use surrealdb::engine::local::{Db, Mem};
+
+    async fn database() -> Surreal<Db> {
+        let db = Surreal::new::<Mem>(()).await.expect("in-memory database");
+        db.use_ns("test").use_db("test").await.expect("namespace");
+        db.query(crate::GOOGLE_SCHEMA)
+            .await
+            .expect("schema")
+            .check()
+            .expect("schema applies");
+        db
+    }
+
+    #[tokio::test]
+    async fn a_nonce_is_single_use() {
+        let db = database().await;
+        let nonce = issue_nonce(&db).await.unwrap().expect("issued");
+        assert_eq!(nonce.len(), 40);
+        assert_ne!(
+            issue_nonce(&db).await.unwrap().as_deref(),
+            Some(nonce.as_str())
+        );
+        assert!(consume_nonce(&db, &nonce).await.unwrap(), "first use");
+        assert!(
+            !consume_nonce(&db, &nonce).await.unwrap(),
+            "a replay finds nothing"
+        );
+        assert!(!consume_nonce(&db, "never-issued").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_expired_nonce_is_refused_and_swept() {
+        let db = database().await;
+        let nonce = issue_nonce(&db).await.unwrap().unwrap();
+        db.query("UPDATE google_nonce SET expires_at = time::now() - 1s")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        assert!(!consume_nonce(&db, &nonce).await.unwrap());
+        issue_nonce(&db).await.unwrap().unwrap();
+        let left: Vec<String> = db
+            .query("SELECT VALUE nonce FROM google_nonce")
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        assert_eq!(left.len(), 1, "issuing swept the expired nonce");
+    }
+
+    #[test]
+    fn a_token_without_a_nonce_passes_only_when_none_is_required() {
+        assert_eq!(nonce_to_check(Some("n"), false), Ok(Some("n")));
+        assert_eq!(nonce_to_check(Some("n"), true), Ok(Some("n")));
+        assert_eq!(nonce_to_check(None, false), Ok(None));
+        assert_eq!(nonce_to_check(Some(""), false), Ok(None));
+        assert!(nonce_to_check(None, true).is_err());
+        assert!(nonce_to_check(Some(""), true).is_err());
+        assert!(!GoogleConfig::new("/", "/").require_nonce);
+        assert!(
+            GoogleConfig::new("/", "/")
+                .require_nonce(true)
+                .require_nonce
+        );
     }
 
     #[test]

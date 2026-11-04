@@ -89,6 +89,12 @@ const RENDER_SCRIPT: &str = r#"
 /// never hydrates server HTML, so it may render a different tree.
 const NATIVE: bool = cfg!(target_os = "android");
 
+/// Whether Google's own web button is drawn: not in an app's WebView. iOS has
+/// no native Google flow here, and its WebView's origin is no more
+/// registrable than Android's (Google also refuses sign-in in an embedded
+/// WebView), so it gets the disabled button, as an unconfigured app does.
+const WEB_BUTTON: bool = !cfg!(any(target_os = "android", target_os = "ios"));
+
 /// Google's "G" in its own colors, which its branding requires on a sign-in
 /// button. The web button draws its own; the native and unconfigured buttons
 /// are ours.
@@ -173,8 +179,9 @@ async fn post_credential(
 /// - **Android:** a button that opens the system account picker, then signs
 ///   in and calls `on_signed_in` with where the server would have sent the
 ///   browser.
-/// - **No client id configured**, or a platform with no flow: a disabled
-///   button, so the screen keeps its shape.
+/// - **No client id configured**, or a platform with no flow (iOS among
+///   them): a disabled button, so the screen keeps its shape. Leave it out of
+///   an iOS screen.
 ///
 /// The server half is [`google_router`](super::google_router).
 #[component]
@@ -208,7 +215,7 @@ pub fn GoogleSignIn(
     // Runs after render, on the client only, so the server and the first
     // client render agree on the markup.
     use_effect(move || {
-        if !NATIVE {
+        if WEB_BUTTON {
             let _ = document::eval(RENDER_SCRIPT);
         }
     });
@@ -256,7 +263,7 @@ pub fn GoogleSignIn(
     };
 
     rsx! {
-        if !NATIVE && let Some(client_id) = client_id.as_deref() {
+        if WEB_BUTTON && let Some(client_id) = client_id.as_deref() {
             // Google draws its button in an iframe for a light page. Under a
             // dark color-scheme the browser gives an iframe whose scheme
             // differs from its parent's an opaque white canvas, which shows
@@ -326,10 +333,14 @@ mod tests {
         // The web button's origin on Android is `https://dioxus.index.html`,
         // which Google rejects; the system credential flow has no origin.
         assert!(source.contains("const NATIVE: bool = cfg!(target_os = \"android\")"));
+        // Neither app WebView can use Google's web button.
+        assert!(source.contains(
+            "const WEB_BUTTON: bool = !cfg!(any(target_os = \"android\", target_os = \"ios\"))"
+        ));
         assert!(source.contains("start_google_auth(client_id)"));
         assert!(source.contains("super::GOOGLE_CALLBACK_PATH"));
         assert!(
-            source.contains("if !NATIVE {\n            let _ = document::eval(RENDER_SCRIPT);")
+            source.contains("if WEB_BUTTON {\n            let _ = document::eval(RENDER_SCRIPT);")
         );
     }
 }

@@ -45,6 +45,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sheet opens. g3-native-plugins 0.4 marks the attempt as awaiting only once
   the main queue opens the sheet, so the button's first check, made straight
   after starting it, read "idle"; the button now waits before its first check.
+- `GoogleSignIn` on iOS is the disabled button, as documented for a
+  platform with no flow. It drew Google's web button inside the app's
+  WebView, whose origin Google cannot register and where it refuses to sign
+  anyone in. Leave the button out of iOS screens.
 
 ### Documentation
 

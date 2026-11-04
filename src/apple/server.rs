@@ -155,22 +155,65 @@ impl AppleConfig {
             .or_else(|| tokens::env("APPLE_BUNDLE_ID"))
     }
 
-    fn redirect_uri(&self) -> String {
-        let origin = self
-            .origin
+    fn resolved_origin(&self) -> Option<String> {
+        self.origin
             .clone()
+            .filter(|origin| !origin.trim().is_empty())
             .or_else(|| tokens::env("APP_ORIGIN"))
-            .unwrap_or_else(|| "http://localhost:8080".into());
-        format!("{}{APPLE_CALLBACK_PATH}", origin.trim_end_matches('/'))
+    }
+
+    /// Where Apple returns a web sign-in. A debug build without an origin uses
+    /// `http://localhost:8080`; a release build has none, and
+    /// [`apple_router`] refuses to start that way.
+    fn redirect_uri(&self) -> Option<String> {
+        let origin = self
+            .resolved_origin()
+            .or_else(|| cfg!(debug_assertions).then(|| "http://localhost:8080".into()))?;
+        Some(format!(
+            "{}{APPLE_CALLBACK_PATH}",
+            origin.trim_end_matches('/')
+        ))
     }
 }
 
-/// Checks the configuration once, as the router is built: a missing or
-/// unreadable signing key is logged (names only, never a value).
+/// Why the web flow cannot start with this origin, or `None`. Only matters
+/// when the web flow is on (a Services ID is configured): the native flow has
+/// no return URL. A missing origin is only a problem in a release build,
+/// where the debug fallback to `localhost` would send real visitors nowhere.
+fn origin_problem(web_flow: bool, origin: Option<&str>, release: bool) -> Option<String> {
+    if !web_flow {
+        return None;
+    }
+    match origin {
+        None if release => Some(
+            "APPLE_SERVICES_ID is set but APP_ORIGIN is not (nor AppleConfig::origin), so Apple \
+             would return web sign-ins to http://localhost:8080. Set APP_ORIGIN to the app's \
+             public origin, such as https://example.com."
+                .into(),
+        ),
+        None => None,
+        Some(origin) => match url::Url::parse(origin) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") && url.has_host() => None,
+            _ => Some(
+                "APP_ORIGIN (or AppleConfig::origin) is not an http(s) origin such as \
+                 https://example.com."
+                    .into(),
+            ),
+        },
+    }
+}
+
+/// Checks the configuration once, as the router is built: a release build
+/// with a web flow and no origin stops here, and a missing or unreadable
+/// signing key is logged (names only, never a value).
 fn check_at_startup(config: &AppleConfig) {
-    let configured =
-        config.resolved_services_id().is_some() || config.resolved_native_client_id().is_some();
-    if configured
+    let release = !cfg!(debug_assertions);
+    let web_flow = config.resolved_services_id().is_some();
+    if let Some(problem) = origin_problem(web_flow, config.resolved_origin().as_deref(), release) {
+        assert!(!release, "g3-auth: {problem}");
+        eprintln!("g3-auth: {problem}");
+    }
+    if (web_flow || config.resolved_native_client_id().is_some())
         && let Some(warning) =
             tokens::key_warning(tokens::KeyPresence::from_env(), tokens::check_private_key())
     {
@@ -205,6 +248,13 @@ struct Inner<C: Connection> {
 /// Build it after the environment is loaded. It logs a warning when Sign in
 /// with Apple is configured without a complete, readable signing key, since
 /// accounts that sign in then get no refresh token to revoke on deletion.
+///
+/// # Panics
+///
+/// In a release build, when a Services ID is configured (the web flow is on)
+/// but neither `APP_ORIGIN` nor [`AppleConfig::origin`] names the public
+/// origin, or the origin is not an `http(s)` URL: Apple would otherwise be
+/// told to return visitors to `localhost`.
 pub fn apple_router<U, C, A>(config: AppleConfig, accounts: A) -> Router
 where
     U: AuthUser,
@@ -259,7 +309,18 @@ where
         )
             .into_response();
     };
-    let redirect_uri = (!native).then(|| inner.config.redirect_uri());
+    let redirect_uri = if native {
+        None
+    } else {
+        let Some(redirect_uri) = inner.config.redirect_uri() else {
+            return (
+                StatusCode::NOT_FOUND,
+                "Sign in with Apple is not configured.",
+            )
+                .into_response();
+        };
+        Some(redirect_uri)
+    };
     let started = async {
         let issued = issue(&context.db, native, redirect_uri.clone(), return_to).await?;
         // This request is same-site and carries the session; Apple's post
@@ -677,6 +738,46 @@ mod tests {
             expected_nonce("nonce", true),
             "78377b525757b494427f89014f97d79928f3938d14eb51e20fb5dec9834eb304"
         );
+    }
+
+    #[test]
+    fn a_release_web_flow_needs_a_real_origin() {
+        // Without a Services ID there is no web flow and no return URL.
+        assert_eq!(origin_problem(false, None, true), None);
+        // A debug build falls back to localhost; a release build refuses.
+        assert_eq!(origin_problem(true, None, false), None);
+        let missing = origin_problem(true, None, true).expect("refused");
+        assert!(missing.contains("APP_ORIGIN"), "{missing}");
+        assert_eq!(
+            origin_problem(true, Some("https://app.example.com"), true),
+            None
+        );
+        assert_eq!(
+            origin_problem(true, Some("https://app.example.com/"), true),
+            None
+        );
+        for bad in ["app.example.com", "ftp://app.example.com", "https://"] {
+            assert!(origin_problem(true, Some(bad), true).is_some(), "{bad}");
+            assert!(origin_problem(true, Some(bad), false).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_return_url_is_the_origin_and_the_callback_path() {
+        let config = AppleConfig::new("/home", "/welcome").origin("https://app.example.com/");
+        assert_eq!(
+            config.redirect_uri().as_deref(),
+            Some("https://app.example.com/api/v1/apple_signin_callback")
+        );
+        // A blank override falls through to the environment, which this test
+        // does not set; tests are debug builds, so the fallback applies.
+        if cfg!(debug_assertions) && tokens::env("APP_ORIGIN").is_none() {
+            let blank = AppleConfig::new("/home", "/welcome").origin("  ");
+            assert_eq!(
+                blank.redirect_uri().as_deref(),
+                Some("http://localhost:8080/api/v1/apple_signin_callback")
+            );
+        }
     }
 
     #[test]

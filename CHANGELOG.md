@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A release build with a Services ID needs `APP_ORIGIN`** (or
+  `AppleConfig::origin`): `apple_router` panics at startup, naming the
+  variable, when it is missing or not an `http(s)` URL. It used to fall back
+  to `http://localhost:8080`, sending every web Sign in with Apple to
+  localhost. Debug builds keep the fallback; the native flow needs no origin.
 - **Requires Dioxus `=0.8.0-alpha.3`** from the Gateway3B fork of Dioxus
   `main` (was 0.7.9), through `[patch.crates-io]`. Nothing is published until
   Dioxus 0.8.0 is.

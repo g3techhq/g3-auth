@@ -169,7 +169,10 @@ dioxus::server::router(App)
 
 Load `g3_auth::APPLE_SCHEMA` beside `SESSIONS_SCHEMA`. `APPLE_SERVICES_ID` is
 the web Services ID, read at build time by the client and at run time by the
-server; `APP_ORIGIN` is the public origin Apple returns to. Add a Sign in with
+server; `APP_ORIGIN` is the public origin Apple returns to. A release build
+with `APPLE_SERVICES_ID` set refuses to start (`apple_router` panics, naming
+the variable) when `APP_ORIGIN` is missing or not an `http(s)` URL, instead of
+sending web sign-ins to the debug fallback, `http://localhost:8080`. Add a Sign in with
 Apple key (`APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` or
 `APPLE_PRIVATE_KEY_PATH`) and the server exchanges the authorization code with
 Apple, which also gives you a refresh token. Call `apple::revoke_token` with it

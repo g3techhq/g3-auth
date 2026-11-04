@@ -40,7 +40,7 @@
 //! | Variable | |
 //! | --- | --- |
 //! | `APPLE_SERVICES_ID` | The web Services ID. Required, at build time for the button and at run time for the server. |
-//! | `APP_ORIGIN` | The public origin Apple returns to; its return URL is `<origin>/api/v1/apple_signin_callback`. |
+//! | `APP_ORIGIN` | The public origin Apple returns to; its return URL is `<origin>/api/v1/apple_signin_callback` (or [`AppleConfig::origin`]). Required in a release build with a Services ID: [`apple_router`] panics at startup without it rather than send visitors to the debug fallback, `http://localhost:8080`. |
 //! | `APPLE_BUNDLE_ID` | The iOS app's bundle id, the audience of native tokens (or [`AppleConfig::native_client_id`]). |
 //! | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` or `APPLE_PRIVATE_KEY_PATH` | A Sign in with Apple key. Turns on the code exchange and [`revoke_token`], which App Store review requires when an account is deleted. |
 //!

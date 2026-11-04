@@ -1,12 +1,15 @@
 //! Talking to Apple: identity-token verification, the code exchange and
 //! revocation.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Mutex, OnceLock, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode,
-    jwk::JwkSet,
+    jwk::{Jwk, JwkSet},
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,10 +52,80 @@ pub(super) fn env(name: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+/// One client for every call to Apple, so its connection pool is reused.
 pub(super) fn http() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .build()?)
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
+/// How long Apple's signing keys are used before they are fetched again.
+const KEYS_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// A token naming a key the cache does not hold fetches the keys again, but
+/// no more often than this: Apple's rotation is picked up within a minute,
+/// and made-up key ids cannot turn every sign-in into a request to Apple.
+const KEYS_REFETCH: Duration = Duration::from_secs(60);
+
+struct CachedKeys {
+    fetched_at: Instant,
+    keys: JwkSet,
+}
+
+static KEYS: Mutex<Option<CachedKeys>> = Mutex::new(None);
+
+/// What the cache can say about a key id.
+#[derive(Debug)]
+enum Cached {
+    Key(Box<Jwk>),
+    Fetch,
+    Unknown,
+}
+
+fn cached_key(cache: Option<&CachedKeys>, kid: &str, now: Instant) -> Cached {
+    let Some(cache) = cache else {
+        return Cached::Fetch;
+    };
+    let age = now.saturating_duration_since(cache.fetched_at);
+    if age >= KEYS_TTL {
+        return Cached::Fetch;
+    }
+    match cache.keys.find(kid) {
+        Some(jwk) => Cached::Key(Box::new(jwk.clone())),
+        None if age >= KEYS_REFETCH => Cached::Fetch,
+        None => Cached::Unknown,
+    }
+}
+
+/// Apple's key `kid`, from the cache while it is fresh.
+async fn signing_key(kid: &str) -> Result<Jwk> {
+    let cached = {
+        let cache = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        cached_key(cache.as_ref(), kid, Instant::now())
+    };
+    match cached {
+        Cached::Key(jwk) => return Ok(*jwk),
+        Cached::Unknown => bail!("the identity token names an unknown signing key"),
+        Cached::Fetch => {}
+    }
+    let keys = http()?
+        .get(format!("{ISSUER}/auth/keys"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<JwkSet>()
+        .await?;
+    let jwk = keys.find(kid).cloned();
+    *KEYS.lock().unwrap_or_else(PoisonError::into_inner) = Some(CachedKeys {
+        fetched_at: Instant::now(),
+        keys,
+    });
+    jwk.ok_or_else(|| anyhow!("the identity token names an unknown signing key"))
 }
 
 /// Checks `token`'s signature against `key`, and its issuer, audience, expiry
@@ -75,24 +148,16 @@ pub(super) fn verify_with_key(
     Ok(claims)
 }
 
-/// Fetches Apple's signing keys and verifies `token` with the one it names.
+/// Verifies `token` with the Apple signing key it names (cached for up to
+/// [`KEYS_TTL`]).
 pub(super) async fn verify(token: &str, audience: &str, expected_nonce: &str) -> Result<Claims> {
     let kid = decode_header(token)?
         .kid
         .ok_or_else(|| anyhow!("the identity token has no key id"))?;
-    let keys = http()?
-        .get(format!("{ISSUER}/auth/keys"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<JwkSet>()
-        .await?;
-    let jwk = keys
-        .find(&kid)
-        .ok_or_else(|| anyhow!("the identity token names an unknown signing key"))?;
+    let jwk = signing_key(&kid).await?;
     verify_with_key(
         token,
-        &DecodingKey::from_jwk(jwk)?,
+        &DecodingKey::from_jwk(&jwk)?,
         audience,
         expected_nonce,
     )
@@ -433,6 +498,53 @@ mod tests {
         )
         .unwrap();
         assert!(check(&forged).is_err());
+    }
+
+    fn key_set(kids: &[&str]) -> JwkSet {
+        let keys: Vec<_> = kids
+            .iter()
+            .map(|kid| {
+                serde_json::json!({
+                    "kty": "RSA", "kid": kid, "use": "sig", "alg": "RS256",
+                    "n": "sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw",
+                    "e": "AQAB",
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "keys": keys })).unwrap()
+    }
+
+    #[test]
+    fn apple_keys_are_cached_for_a_bounded_time() {
+        let start = Instant::now();
+        let cache = CachedKeys {
+            fetched_at: start,
+            keys: key_set(&["a", "b"]),
+        };
+        assert!(matches!(cached_key(None, "a", start), Cached::Fetch));
+        assert!(matches!(
+            cached_key(Some(&cache), "a", start),
+            Cached::Key(_)
+        ));
+        assert!(matches!(
+            cached_key(Some(&cache), "b", start + KEYS_TTL - Duration::from_secs(1)),
+            Cached::Key(_)
+        ));
+        // Stale keys are fetched again, whatever the token names.
+        assert!(matches!(
+            cached_key(Some(&cache), "a", start + KEYS_TTL),
+            Cached::Fetch
+        ));
+        // An unknown key id is refused straight after a fetch, and refetches
+        // (for Apple's rotation) once the cache is a minute old.
+        assert!(matches!(
+            cached_key(Some(&cache), "new", start),
+            Cached::Unknown
+        ));
+        assert!(matches!(
+            cached_key(Some(&cache), "new", start + KEYS_REFETCH),
+            Cached::Fetch
+        ));
     }
 
     #[test]

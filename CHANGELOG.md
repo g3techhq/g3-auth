@@ -46,6 +46,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Apple's signing keys are cached for up to an hour instead of fetched on every
+  sign-in; a token naming a key the cache lacks fetches them again (at most
+  once a minute), so Apple's rotation is still picked up. The Apple HTTP client
+  is shared too.
 - `apple_router` warns at startup when Sign in with Apple is configured
   without a complete, readable signing key (`APPLE_TEAM_ID`, `APPLE_KEY_ID`,
   `APPLE_PRIVATE_KEY` or `APPLE_PRIVATE_KEY_PATH`). Without it the code is

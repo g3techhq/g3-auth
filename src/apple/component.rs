@@ -7,7 +7,8 @@ use super::AppleSignedIn;
 /// (the callback is a cross-site post, so the cookie must be `SameSite=None`),
 /// then hands the page to Apple. In redirect mode Apple posts the result
 /// straight to the callback and the browser follows the server's redirect, so
-/// nothing here sees it.
+/// nothing here sees it. Unused on iOS, which has the native sheet.
+#[cfg(any(not(target_os = "ios"), test))]
 const WEB_SCRIPT: &str = r#"
 (async () => {
     const response = await fetch("/api/v1/apple_signin_prepare", {
@@ -173,8 +174,9 @@ pub fn AppleSignIn(
         {
             pending.set(true);
             let mut plugins = plugins;
+            let return_to = return_to.clone();
             spawn(async move {
-                match native_sign_in(&mut plugins, return_to.clone()).await {
+                match native_sign_in(&mut plugins, return_to).await {
                     Ok(signed_in) => match on_signed_in {
                         Some(handler) => handler.call(signed_in),
                         None => {

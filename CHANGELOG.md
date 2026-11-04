@@ -41,6 +41,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The `apple` feature builds for iOS again. On the Dioxus fork the button's
+  click handler must be callable more than once, and the iOS branch moved
+  `return_to` into the sign-in task on the first click.
 - Sign in with Apple on iOS no longer reports "cancelled" the moment the
   sheet opens. g3-native-plugins 0.4 marks the attempt as awaiting only once
   the main queue opens the sheet, so the button's first check, made straight

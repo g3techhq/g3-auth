@@ -43,6 +43,9 @@ pub struct AppleIdentity {
     pub client_id: String,
     /// The refresh token, when a signing key is configured. Keep it with the
     /// account and hand it to [`revoke_token`] when the account is deleted.
+    /// `None` when the key was missing at this sign-in: that account cannot be
+    /// revoked until it signs in with Apple again once the key is configured
+    /// (see the [module](super) docs).
     pub refresh_token: Option<String>,
 }
 
@@ -162,6 +165,19 @@ impl AppleConfig {
     }
 }
 
+/// Checks the configuration once, as the router is built: a missing or
+/// unreadable signing key is logged (names only, never a value).
+fn check_at_startup(config: &AppleConfig) {
+    let configured =
+        config.resolved_services_id().is_some() || config.resolved_native_client_id().is_some();
+    if configured
+        && let Some(warning) =
+            tokens::key_warning(tokens::KeyPresence::from_env(), tokens::check_private_key())
+    {
+        eprintln!("{warning}");
+    }
+}
+
 struct Inner<C: Connection> {
     config: AppleConfig,
     accounts: Box<dyn AppleAccounts<C>>,
@@ -183,12 +199,19 @@ struct Inner<C: Connection> {
 /// sending `Accept: application/json`, which is how the iOS flow calls it, gets
 /// an [`AppleSignedIn`] instead. A browser post must carry the `apple_state`
 /// cookie the button set; see [`csrf`](crate::csrf).
+///
+/// # Startup checks
+///
+/// Build it after the environment is loaded. It logs a warning when Sign in
+/// with Apple is configured without a complete, readable signing key, since
+/// accounts that sign in then get no refresh token to revoke on deletion.
 pub fn apple_router<U, C, A>(config: AppleConfig, accounts: A) -> Router
 where
     U: AuthUser,
     C: Connection,
     A: AppleAccounts<C>,
 {
+    check_at_startup(&config);
     let inner = Arc::new(Inner::<C> {
         config,
         accounts: Box::new(accounts),

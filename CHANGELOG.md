@@ -41,6 +41,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `apple_router` warns at startup when Sign in with Apple is configured
+  without a complete, readable signing key (`APPLE_TEAM_ID`, `APPLE_KEY_ID`,
+  `APPLE_PRIVATE_KEY` or `APPLE_PRIVATE_KEY_PATH`). Without it the code is
+  never exchanged, so accounts get no refresh token and `revoke_token` cannot
+  unlink them on deletion. The warning names variables, never values.
 - The `apple` feature builds for iOS again. On the Dioxus fork the button's
   click handler must be callable more than once, and the iOS branch moved
   `return_to` into the sign-in task on the first click.

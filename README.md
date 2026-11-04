@@ -173,7 +173,10 @@ server; `APP_ORIGIN` is the public origin Apple returns to. Add a Sign in with
 Apple key (`APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` or
 `APPLE_PRIVATE_KEY_PATH`) and the server exchanges the authorization code with
 Apple, which also gives you a refresh token. Call `apple::revoke_token` with it
-when the account is deleted. Apple needs HTTPS and refuses `localhost`, so try
+when the account is deleted. Set the key before the first real sign-in: an
+account that signs in without it gets no refresh token and cannot be revoked
+until it signs in with Apple again, so `apple_router` logs a warning at startup
+when the key is missing, incomplete or unreadable. Apple needs HTTPS and refuses `localhost`, so try
 the web flow through a tunnel. The `apple` module docs list how each sign-in is
 checked.
 

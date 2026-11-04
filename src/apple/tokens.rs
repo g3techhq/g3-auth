@@ -119,6 +119,90 @@ pub(super) fn key_configured() -> bool {
         && (env("APPLE_PRIVATE_KEY").is_some() || env("APPLE_PRIVATE_KEY_PATH").is_some())
 }
 
+/// Which parts of the Sign in with Apple key the environment holds. Names
+/// only: nothing here ever carries a value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct KeyPresence {
+    pub team_id: bool,
+    pub key_id: bool,
+    pub inline: bool,
+    pub path: bool,
+}
+
+impl KeyPresence {
+    pub fn from_env() -> Self {
+        Self {
+            team_id: env("APPLE_TEAM_ID").is_some(),
+            key_id: env("APPLE_KEY_ID").is_some(),
+            inline: env("APPLE_PRIVATE_KEY").is_some(),
+            path: env("APPLE_PRIVATE_KEY_PATH").is_some(),
+        }
+    }
+
+    /// What is wrong with the key, for a startup warning, or `None` when every
+    /// part is there. Names the missing variables, never a value.
+    pub fn problem(self) -> Option<String> {
+        if self.inline && self.path {
+            return Some(
+                "both APPLE_PRIVATE_KEY and APPLE_PRIVATE_KEY_PATH are set; configure only one"
+                    .into(),
+            );
+        }
+        let missing: Vec<&str> = [
+            (!self.team_id).then_some("APPLE_TEAM_ID"),
+            (!self.key_id).then_some("APPLE_KEY_ID"),
+            (!self.inline && !self.path).then_some("APPLE_PRIVATE_KEY or APPLE_PRIVATE_KEY_PATH"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let what = if missing.len() == 3 {
+            "no Sign in with Apple key is configured".to_string()
+        } else {
+            format!(
+                "the Sign in with Apple key is incomplete (missing {})",
+                missing.join(", ")
+            )
+        };
+        Some(what)
+    }
+}
+
+/// Reads and parses the configured key, so a bad one shows at startup rather
+/// than at the first sign-in. The message names the problem, never the key.
+pub(super) fn check_private_key() -> Result<(), &'static str> {
+    let pem = match private_key() {
+        Ok(Some(pem)) => pem,
+        Ok(None) => return Ok(()),
+        Err(_) => return Err("the Sign in with Apple key could not be read"),
+    };
+    ensure_provider();
+    EncodingKey::from_ec_pem(&pem)
+        .map(|_| ())
+        .map_err(|_| "the Sign in with Apple key is not a PEM EC (P-256) private key")
+}
+
+/// The startup warning for a router that cannot get refresh tokens, or
+/// `None` when the key is complete and readable.
+pub(super) fn key_warning(
+    presence: KeyPresence,
+    readable: Result<(), &'static str>,
+) -> Option<String> {
+    let problem = presence
+        .problem()
+        .or_else(|| readable.err().map(str::to_owned))?;
+    Some(format!(
+        "g3-auth: Sign in with Apple is configured, but {problem}. Without the key the \
+         authorization code is not exchanged, so new accounts get no refresh token and \
+         `revoke_token` cannot unlink them from Apple when they are deleted (App Store \
+         guideline 5.1.1(v)). An account signed in now has to sign in with Apple again \
+         once the key is configured before it can be revoked."
+    ))
+}
+
 /// The short-lived JWT that authenticates this app to Apple's token endpoints.
 fn client_secret(client_id: &str) -> Result<String> {
     #[derive(Serialize)]
@@ -349,6 +433,45 @@ mod tests {
         )
         .unwrap();
         assert!(check(&forged).is_err());
+    }
+
+    #[test]
+    fn a_missing_or_partial_key_is_named_without_values() {
+        let all = KeyPresence {
+            team_id: true,
+            key_id: true,
+            inline: true,
+            path: false,
+        };
+        assert_eq!(all.problem(), None);
+        assert_eq!(key_warning(all, Ok(())), None);
+
+        let none = KeyPresence::default();
+        assert!(
+            none.problem()
+                .unwrap()
+                .contains("no Sign in with Apple key")
+        );
+
+        let partial = KeyPresence {
+            team_id: true,
+            ..KeyPresence::default()
+        };
+        let problem = partial.problem().unwrap();
+        assert!(problem.contains("APPLE_KEY_ID"), "{problem}");
+        assert!(
+            problem.contains("APPLE_PRIVATE_KEY or APPLE_PRIVATE_KEY_PATH"),
+            "{problem}"
+        );
+        assert!(!problem.contains("APPLE_TEAM_ID"), "{problem}");
+
+        let both = KeyPresence { path: true, ..all };
+        assert!(both.problem().unwrap().contains("only one"));
+
+        let warning =
+            key_warning(all, Err("the Sign in with Apple key could not be read")).unwrap();
+        assert!(warning.contains("could not be read"));
+        assert!(warning.contains("revoke_token"));
     }
 
     #[test]

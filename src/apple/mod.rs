@@ -43,6 +43,17 @@
 //! | `APP_ORIGIN` | The public origin Apple returns to; its return URL is `<origin>/api/v1/apple_signin_callback`. |
 //! | `APPLE_BUNDLE_ID` | The iOS app's bundle id, the audience of native tokens (or [`AppleConfig::native_client_id`]). |
 //! | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` or `APPLE_PRIVATE_KEY_PATH` | A Sign in with Apple key. Turns on the code exchange and [`revoke_token`], which App Store review requires when an account is deleted. |
+//!
+//! # Revoking on account deletion
+//!
+//! Apple hands out the refresh token [`revoke_token`] needs only in exchange
+//! for the authorization code, and the code is only exchanged when the signing
+//! key is configured **at sign-in**. An account that signed in while the key
+//! was missing has no refresh token, so it cannot be revoked when it is
+//! deleted; it gets one the next time it signs in with Apple after the key is
+//! set. Configure the key before the first real sign-in. [`apple_router`] logs
+//! a warning at startup (variable names only, never a value) when Sign in with
+//! Apple is configured without a complete, readable key.
 
 mod component;
 

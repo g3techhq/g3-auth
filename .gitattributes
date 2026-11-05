@@ -1,0 +1,10 @@
+# Normalize to LF in the repository regardless of the checkout platform, so a
+# Windows working copy and a Linux CI runner agree on file contents. The apps
+# compare their copies of the .surql schemas with these files byte for byte
+# (`include_str!` against g3_auth::GOOGLE_SCHEMA and APPLE_SCHEMA).
+* text=auto eol=lf
+
+# Windows-only scripts need CRLF to run.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

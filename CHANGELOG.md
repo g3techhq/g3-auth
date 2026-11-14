@@ -24,6 +24,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Email verification and password reset** (`email` feature): an SMTP
+  `Mailer` configured from `SMTP_*` variables (Resend, Postmark and SES all
+  take SMTP; a debug build without `SMTP_HOST` logs messages instead),
+  verification, reset and "password changed" messages, single-use links in
+  `account_token` (`ACCOUNT_TOKEN_SCHEMA`, hashed, 24 hours and 30 minutes),
+  `sign_in` that refuses an unconfirmed email and mails a fresh link,
+  `request_password_reset`, `verify_email`, `reset_password`, and
+  `enforce_credential_epoch`, which signs other devices out after a reset.
+  Accounts need `email_verified` and `session_epoch` fields; see the
+  `email` module docs. `Mailer::unavailable` lets a server start without
+  SMTP and still sign confirmed accounts in, and
+  `release_unconfirmed_email` lets a Google or Apple sign-in take back an
+  address someone else claimed and never confirmed.
+- `credentials::{CHECK_YOUR_EMAIL, EMAIL_NOT_VERIFIED, RESET_EMAIL_SENT,
+  INVALID_LINK}`: the messages those flows show.
+
 - On Android, the Google button asks `GOOGLE_PREPARE_PATH` for a nonce and
   passes it to Credential Manager (g3-native-plugins'
   `start_google_auth_with_nonce`), so native ID tokens are single use too. If

@@ -94,6 +94,8 @@
 //! - **Sign-in links**: delete the account's `sign_in_link` rows
 //!   (`DELETE sign_in_link WHERE user = $key`); they expire within the hour
 //!   anyway.
+//! - **Email links** (with `email`): delete its `account_token` rows
+//!   (`DELETE account_token WHERE owner = $account`).
 //! - **The app on the phone**: call [`forget_native_session`] after the server
 //!   answers, so the Keychain or Keystore copy of the session cookie goes too.
 //!   Anything the app stored itself through g3-native-plugins is cleared with
@@ -116,6 +118,9 @@ pub mod credentials;
 
 #[cfg(feature = "server")]
 pub mod csrf;
+
+#[cfg(feature = "email")]
+pub mod email;
 
 #[cfg(feature = "google")]
 pub mod google;
@@ -184,6 +189,11 @@ pub const GOOGLE_SCHEMA: &str = include_str!("google.surql");
 /// a sign-in in (see [`SignInContext`]). Load it with [`SESSIONS_SCHEMA`].
 #[cfg(all(feature = "server", any(feature = "google", feature = "apple")))]
 pub const SIGN_IN_LINK_SCHEMA: &str = include_str!("sign_in_link.surql");
+
+/// The `account_token` table [`email`] keeps its single-use verification and
+/// password-reset links in. Load it with [`SESSIONS_SCHEMA`].
+#[cfg(feature = "email")]
+pub const ACCOUNT_TOKEN_SCHEMA: &str = include_str!("account_token.surql");
 
 /// The `sessions` table [`SurrealSessionPool`] reads and writes.
 #[cfg(feature = "server")]

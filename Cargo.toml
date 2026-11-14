@@ -33,6 +33,12 @@ governor = { version = "0.10", optional = true }
 surrealdb = { version = "=3.2.4", default-features = false, optional = true }
 surrealdb-types = { version = "=3.2.4", optional = true }
 
+# email: verification and password-reset mail over SMTP (Resend, Postmark,
+# SES and the rest all take SMTP). `aws-lc-rs` because SurrealDB already turns
+# it on in the same graph.
+lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"], optional = true }
+tracing = { version = "0.1", optional = true }
+
 # native: the session cookie on a phone or desktop app. Their HTTP client
 # keeps cookies in memory, so without this a relaunch signs everyone out.
 # 0.2 on crates.io requires Dioxus 0.7; this is our fork's prerelease on the
@@ -84,6 +90,9 @@ rate-limit = ["server", "dep:governor", "dep:serde_json"]
 # The Apple button (`apple::AppleSignIn`) on the web and iOS, and with
 # `server` the routes behind it (`apple::apple_router`).
 apple = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:jsonwebtoken", "dep:reqwest", "dep:sha2", "dep:hex", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]
+# Email verification and password reset (`email`): the mailer, the messages,
+# single-use links, and the sign-in check that refuses an unverified email.
+email = ["server", "dep:lettre", "dep:tracing"]
 # Enable in the app's `mobile` feature. Keychain on iOS and Keystore on
 # Android; `mobile-sim` adds an encrypted-file fallback for simulators and
 # emulators without one (compiled out of release builds).
@@ -138,7 +147,7 @@ debug = false
 debug = false
 
 [package.metadata.docs.rs]
-features = ["server"]
+features = ["server", "email"]
 
 [patch.crates-io]
 # Dioxus fork (upstream main + g3 commits; see G3-PATCHES.md there). Local

@@ -30,6 +30,24 @@ pub const GOOGLE_ACCOUNT_EXISTS: &str = "Sign in with Google.";
 /// The email belongs to an account that signs in with Apple.
 pub const APPLE_ACCOUNT_EXISTS: &str = "Sign in with Apple.";
 
+/// Sign-up succeeded, or sign-in found an unconfirmed email: the account
+/// opens from the link in the email.
+pub const CHECK_YOUR_EMAIL: &str =
+    "Check your email for a link to confirm your address, then you're signed in.";
+
+/// The password was right but the email is not confirmed yet. A fresh link
+/// is sent with this (at most one a minute).
+pub const EMAIL_NOT_VERIFIED: &str =
+    "Confirm your email first. We've sent a new link to your inbox.";
+
+/// What a password-reset request always answers, whether or not an account
+/// has that email, so the answer does not say which emails have accounts.
+pub const RESET_EMAIL_SENT: &str =
+    "If an account uses that email, a link to reset its password is on its way.";
+
+/// A verification or reset link that is unknown, used, or expired.
+pub const INVALID_LINK: &str = "This link is invalid or has expired. Request a new one.";
+
 /// The characters a password may have, counted as characters and not bytes.
 pub const PASSWORD_LENGTH: std::ops::RangeInclusive<usize> = 8..=128;
 

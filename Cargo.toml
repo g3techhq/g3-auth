@@ -33,10 +33,11 @@ governor = { version = "0.10", optional = true }
 surrealdb = { version = "=3.2.4", default-features = false, optional = true }
 surrealdb-types = { version = "=3.2.4", optional = true }
 
-# email: verification and password-reset mail over SMTP (Resend, Postmark,
-# SES and the rest all take SMTP). `aws-lc-rs` because SurrealDB already turns
-# it on in the same graph.
+# email: Resend through its official SDK; SMTP remains available for other
+# providers. `aws-lc-rs` because SurrealDB already turns it on in the same graph.
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"], optional = true }
+resend-rs = { version = "0.36.1", default-features = false, features = ["rustls-tls"], optional = true }
+tokio = { version = "1.42.0", default-features = false, features = ["time"], optional = true }
 tracing = { version = "0.1", optional = true }
 
 # native: the session cookie on a phone or desktop app. Their HTTP client
@@ -77,7 +78,6 @@ getrandom_v03 = { package = "getrandom", version = "0.3", features = ["wasm_js"]
 # Sign in with Apple sheet.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 g3-native-plugins = { version = "0.4.2", default-features = false, features = ["auth"], optional = true }
-tokio = { version = "1.42.0", default-features = false, features = ["time"], optional = true }
 # The native buttons post through fullstack's own client, which is reqwest 0.13
 # on the Dioxus fork. 0.13 made `form` and `query` opt-in, and fullstack turns
 # on neither; this only adds them to that same client.
@@ -92,7 +92,7 @@ rate-limit = ["server", "dep:governor", "dep:serde_json"]
 apple = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:jsonwebtoken", "dep:reqwest", "dep:sha2", "dep:hex", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]
 # Email verification and password reset (`email`): the mailer, the messages,
 # single-use links, and the sign-in check that refuses an unverified email.
-email = ["server", "dep:lettre", "dep:tracing"]
+email = ["server", "dep:lettre", "dep:resend-rs", "dep:tokio", "dep:tracing"]
 # Enable in the app's `mobile` feature. Keychain on iOS and Keystore on
 # Android; `mobile-sim` adds an encrypted-file fallback for simulators and
 # emulators without one (compiled out of release builds).

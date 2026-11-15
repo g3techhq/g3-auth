@@ -341,6 +341,24 @@ A server function called during server-side rendering runs without any
 middleware, so the guard covers HTTP requests only. Functions acting on
 "the current user" should still check `session_user.anonymous`.
 
+## Account email delivery
+
+With the `email` feature, `g3_auth::email::Mailer::from_env()` sends through
+Resend's official `resend-rs` SDK over HTTPS. Set `RESEND_API_KEY` to a
+sending-only API key, `RESEND_FROM` to a verified sender such as
+`App <noreply@mail.example.com>`, and optionally `RESEND_REPLY_TO` to a
+support inbox. Build one mailer at startup and clone it to share the SDK's
+connection pool and rate limiter. `Mailer::resend(api_key, from)` configures
+it directly. Messages include both plain text and HTML; delivery times out
+after 15 seconds.
+
+Existing `SMTP_HOST=smtp.resend.com` deployments also use the SDK, with
+`SMTP_PASSWORD` as the API key. `SMTP_FROM` and `SMTP_REPLY_TO` remain
+aliases; the `RESEND_*` settings take priority. Other SMTP hosts and
+`Mailer::smtp` remain supported. With no delivery configuration, debug
+builds log messages (including account links); release builds return
+`MailerError::NotConfigured`. `Mailer::memory()` keeps messages for tests.
+
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your

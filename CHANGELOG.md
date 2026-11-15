@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Resend account email now uses the official `resend-rs` SDK over HTTPS.
+  Configure `RESEND_API_KEY`, `RESEND_FROM` and optional `RESEND_REPLY_TO`.
+  Existing `SMTP_HOST=smtp.resend.com` deployments use the SDK with their
+  `SMTP_PASSWORD`, `SMTP_FROM` and `SMTP_REPLY_TO` settings unchanged.
+  Other providers and explicit `Mailer::smtp` calls still use SMTP.
+
 - **A release build with a Services ID needs `APP_ORIGIN`** (or
   `AppleConfig::origin`): `apple_router` panics at startup, naming the
   variable, when it is missing or not an `http(s)` URL. It used to fall back
@@ -24,9 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Email verification and password reset** (`email` feature): an SMTP
-  `Mailer` configured from `SMTP_*` variables (Resend, Postmark and SES all
-  take SMTP; a debug build without `SMTP_HOST` logs messages instead),
+- **Email verification and password reset** (`email` feature): a
+  `Mailer` configured from `RESEND_*` (or `SMTP_*` for other providers; a
+  debug build without delivery configuration logs messages instead),
   verification, reset and "password changed" messages, single-use links in
   `account_token` (`ACCOUNT_TOKEN_SCHEMA`, hashed, 24 hours and 30 minutes),
   `sign_in` that refuses an unconfirmed email and mails a fresh link,

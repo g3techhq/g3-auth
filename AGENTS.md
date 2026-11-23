@@ -19,7 +19,7 @@ behind it.
 | Dioxus (fullstack) | `=0.8.0-alpha.3`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus) of upstream `main` | the fork's `G3-PATCHES.md`; upstream source under `packages/` |
 | dioxus-cookie | `=0.3.0-alpha.1`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus-cookie) | its README |
 | axum + axum_session / axum_session_auth | 0.8 / 0.20 | the crate docs |
-| SurrealDB | =3.2.4 | `src/sessions.surql` |
+| SurrealDB | =4.0.1 | `src/sessions.surql` |
 | Rust | edition 2024 | `rust-toolchain.toml` |
 
 **Your training data does not know this crate.** The crate docs in

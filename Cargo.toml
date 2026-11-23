@@ -3,6 +3,7 @@ name = "g3-auth"
 version = "0.2.0"
 
 edition = "2024"
+rust-version = "1.95"
 description = "Session auth for Dioxus fullstack apps on SurrealDB: a deny-by-default guard, #[public] server functions and routes."
 repository = "https://github.com/g3techhq/g3-auth"
 readme = "README.md"
@@ -30,8 +31,8 @@ inventory = { version = "0.3.20", optional = true }
 url = { version = "2.5", optional = true }
 governor = { version = "0.10", optional = true }
 # Pinned exactly, like the apps: one copy of SurrealDB in the graph.
-surrealdb = { version = "=3.2.4", default-features = false, optional = true }
-surrealdb-types = { version = "=3.2.4", optional = true }
+surrealdb = { version = "=4.0.1", default-features = false, optional = true }
+surrealdb-types = { version = "=4.0.1", optional = true }
 
 # email: Resend through its official SDK; SMTP remains available for other
 # providers. `aws-lc-rs` because SurrealDB already turns it on in the same graph.
@@ -130,7 +131,7 @@ dioxus = { version = "=0.8.0-alpha.3", features = ["fullstack", "server", "route
 tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
 # An in-memory database for the session store and user loading tests.
-surrealdb = { version = "=3.2.4", default-features = false, features = ["kv-mem"] }
+surrealdb = { version = "=4.0.1", default-features = false, features = ["kv-mem"] }
 # Wire-format tests for `record_id`: JSON is what server functions answer
 # with, CBOR is fullstack's hydration data.
 serde_json = "1"

@@ -30,8 +30,8 @@ g3-auth = { git = "https://github.com/g3techhq/g3-auth", branch = "main" }
 # With `mobile` or `desktop`:
 dioxus-cookie = { git = "https://github.com/Gateway3B/dioxus-cookie", branch = "main" }
 # With `google` or `apple`, the buttons' crates the same way: g3-ui and
-# g3-native-plugins from github.com/g3techhq, dioxus-icons and
-# dioxus-sdk-time (the `sdk` repository) from Gateway3B. This crate's
+# g3-native-plugins from github.com/g3techhq, and dioxus-timers, dioxus-core
+# and dioxus-vdom (asked for by dioxus-icons) from the Gateway3B Dioxus fork. This crate's
 # Cargo.toml has the full list.
 ```
 

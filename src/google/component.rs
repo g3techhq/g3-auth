@@ -113,16 +113,15 @@ const RENDER_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Android signs in through the system's Credential Manager. Google's web
-/// button needs a page origin Google has registered, and the WebView's is
-/// `https://dioxus.index.html`, which it refuses as a redirect URI. Android
-/// never hydrates server HTML, so it may render a different tree.
-const NATIVE: bool = cfg!(target_os = "android");
+/// Android signs in through the system's Credential Manager, iOS in the
+/// system's authentication browser (`ASWebAuthenticationSession`). Google's web
+/// button needs a page origin Google has registered, and the WebViews' are
+/// not registrable (Android's is `https://dioxus.index.html`); Google also
+/// refuses sign-in inside an embedded WebView. Neither app hydrates server
+/// HTML, so they may render a different tree.
+const NATIVE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
-/// Whether Google's own web button is drawn: not in an app's WebView. iOS has
-/// no native Google flow here, and its WebView's origin is no more
-/// registrable than Android's (Google also refuses sign-in in an embedded
-/// WebView), so it gets the disabled button, as an unconfigured app does.
+/// Whether Google's own web button is drawn: not in an app's WebView.
 const WEB_BUTTON: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 
 /// Google's "G" in its own colors, which its branding requires on a sign-in
@@ -148,7 +147,7 @@ fn google_logo() -> Element {
 /// web button does. `None` on any failure (an older server answering `204`, no
 /// `google_nonce` table, no network): the sign-in then goes ahead without a
 /// nonce, which the server accepts unless it requires one.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 async fn prepare_nonce() -> Option<String> {
     let client = dioxus::fullstack::GLOBAL_REQUEST_CLIENT.get()?;
     let response = client
@@ -172,9 +171,10 @@ async fn prepare_nonce() -> Option<String> {
 }
 
 /// Asks the system for a Google ID token and waits for the answer, the same
-/// start-and-poll the native plugin documents. With a `nonce`, Credential
-/// Manager signs it into the token, so the server can refuse a replay.
-#[cfg(target_os = "android")]
+/// start-and-poll the native plugin documents. With a `nonce`, Google signs it
+/// into the token, so the server can refuse a replay. `client_id` is the web
+/// client on Android and the iOS client on iOS.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 async fn native_credential(
     plugins: &mut g3_native_plugins::NativePlugins,
     client_id: &str,
@@ -189,15 +189,18 @@ async fn native_credential(
     }
 
     let start = std::time::Instant::now();
-    let timeout = std::time::Duration::from_secs(120);
+    // Longer on iOS, where the user may type a password and a code in the
+    // browser; the server's nonce lasts an hour.
+    let timeout = std::time::Duration::from_secs(if cfg!(target_os = "ios") { 600 } else { 120 });
     loop {
         if start.elapsed() >= timeout {
             return Err("Google sign-in timed out.".to_string());
         }
         if !plugins.auth.write().is_auth_awaiting() {
-            // No token when the user backs out, or when the web client id is
-            // not registered with an Android client for this package and
-            // signing key; the plugin cannot tell them apart.
+            // No token when the user backs out, or when the client id is not
+            // registered for this app (an Android client for this package and
+            // signing key, or an iOS client); the plugin cannot tell them
+            // apart.
             return plugins.auth.write().poll_auth_result()?.ok_or_else(|| {
                 "Google sign-in was cancelled, or this app is not registered with Google."
                     .to_string()
@@ -210,7 +213,7 @@ async fn native_credential(
 /// Posts the token to the callback the web button uses, which checks it and
 /// starts the session. Asking for JSON gets the destination back instead of a
 /// redirect to a whole page.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 async fn post_credential(
     credential: String,
     return_to: Option<String>,
@@ -244,9 +247,13 @@ async fn post_credential(
 /// - **Android:** a button that opens the system account picker, then signs
 ///   in and calls `on_signed_in` with where the server would have sent the
 ///   browser.
-/// - **No client id configured**, or a platform with no flow (iOS among
-///   them): a disabled button, so the screen keeps its shape. Leave it out of
-///   an iOS screen.
+/// - **iOS:** a button that opens Google's sign-in in the system's
+///   authentication browser with the **iOS** client (`ios_client_id`), then
+///   the same as Android. Offer [`AppleSignIn`](crate::apple::AppleSignIn)
+///   beside it: App Store guideline 4.8.
+/// - **No client id configured** for the platform (on iOS, no iOS client id),
+///   or a platform with no flow: a disabled button, so the screen keeps its
+///   shape.
 ///
 /// The server half is [`google_router`](super::google_router).
 #[component]
@@ -254,6 +261,12 @@ pub fn GoogleSignIn(
     /// The web OAuth client id. Defaults to `GOOGLE_OAUTH_CLIENT_ID` as it was
     /// at build time ([`client_id`](super::client_id)).
     client_id: Option<String>,
+    /// The iOS OAuth client id, which the iOS button signs in with (Google
+    /// gives an iOS client a redirect an app can catch; the web client has
+    /// none). Defaults to `GOOGLE_IOS_CLIENT_ID` as it was at build time
+    /// ([`ios_client_id`](super::ios_client_id)). Unused elsewhere; the server
+    /// must accept it too ([`GoogleConfig::ios_client_id`](super::GoogleConfig)).
+    ios_client_id: Option<String>,
     /// Called after a native sign-in with the path to show next. Defaults to
     /// navigating there. Never called on the web, where the browser follows
     /// the server's redirect instead.
@@ -268,13 +281,23 @@ pub fn GoogleSignIn(
     disabled: Option<bool>,
 ) -> Element {
     let client_id = client_id.or_else(|| super::client_id().map(str::to_owned));
+    // The client the native flow signs in with: the web client on Android
+    // (Credential Manager checks it against the Android client), the iOS
+    // client on iOS.
+    let native_client_id = if cfg!(target_os = "ios") {
+        ios_client_id
+            .or_else(|| super::ios_client_id().map(str::to_owned))
+            .filter(|id| !id.trim().is_empty())
+    } else {
+        client_id.clone()
+    };
     let label = label.unwrap_or_else(|| "Sign in with Google".to_string());
     let disabled = disabled.unwrap_or(false);
 
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     let plugins = use_context::<g3_native_plugins::NativePlugins>();
 
     // Runs after render, on the client only, so the server and the first
@@ -285,11 +308,14 @@ pub fn GoogleSignIn(
         }
     });
 
-    let configured = client_id.is_some();
-    let native_client_id = client_id.clone();
+    let configured = if NATIVE {
+        native_client_id.is_some()
+    } else {
+        client_id.is_some()
+    };
     let web_return_to = return_to.clone();
     let on_click = move |_| {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let Some(client_id) = native_client_id.clone() else {
                 return;
@@ -319,7 +345,7 @@ pub fn GoogleSignIn(
             });
         }
 
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let _ = (
             &native_client_id,
             &on_signed_in,
@@ -411,7 +437,9 @@ mod tests {
         let source = include_str!("component.rs").replace("\r\n", "\n");
         // The web button's origin on Android is `https://dioxus.index.html`,
         // which Google rejects; the system credential flow has no origin.
-        assert!(source.contains("const NATIVE: bool = cfg!(target_os = \"android\")"));
+        assert!(source.contains(
+            "const NATIVE: bool = cfg!(any(target_os = \"android\", target_os = \"ios\"))"
+        ));
         // Neither app WebView can use Google's web button.
         assert!(source.contains(
             "const WEB_BUTTON: bool = !cfg!(any(target_os = \"android\", target_os = \"ios\"))"
@@ -426,5 +454,21 @@ mod tests {
         assert!(
             source.contains("if WEB_BUTTON {\n            let _ = document::eval(RENDER_SCRIPT);")
         );
+    }
+
+    #[test]
+    fn ios_signs_in_with_google_through_its_own_client() {
+        let source = include_str!("component.rs").replace("\r\n", "\n");
+        // The iOS client, never the web one, which has no redirect an app
+        // can catch.
+        assert!(source.contains("let native_client_id = if cfg!(target_os = \"ios\") {"));
+        assert!(source.contains(".or_else(|| super::ios_client_id().map(str::to_owned))"));
+        // The nonce, the token and the callback are Android's.
+        assert!(source.contains(
+            "#[cfg(any(target_os = \"android\", target_os = \"ios\"))]\nasync fn prepare_nonce()"
+        ));
+        assert!(source.contains(
+            "#[cfg(any(target_os = \"android\", target_os = \"ios\"))]\nasync fn post_credential("
+        ));
     }
 }

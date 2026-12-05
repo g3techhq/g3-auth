@@ -109,8 +109,9 @@ g3-auth = { version = "0.2", features = ["google"] }
 server = ["dioxus/server", "g3-auth/server"]
 ```
 
-Put the button where it goes; it is Google's own button on the web and a
-system account picker on Android:
+Put the button where it goes; it is Google's own button on the web, a
+system account picker on Android, and Google's sign-in in the system's
+authentication browser on iOS:
 
 ```rust
 GoogleSignIn { on_signed_in: move |signed_in: GoogleSignedIn| { /* native only */ } }
@@ -143,14 +144,23 @@ time by the client and at run time by the server. Android also needs an
 Android OAuth client for the app's package and signing key in the same Google
 Cloud project, or the system flow returns no token.
 
+iOS signs in with an **iOS** OAuth client from the same project (Google
+refuses OAuth in the app's WebView, and only an iOS client may redirect to an
+app): `GOOGLE_IOS_CLIENT_ID` at build time for the button (or its
+`ios_client_id` prop) and at run time for the server (or
+`GoogleConfig::ios_client_id`), which then accepts ID tokens issued to either
+client. Without it the iOS button stays disabled. Offer Sign in with Apple
+beside it (App Store guideline 4.8).
+
 The callback checks Google's `g_csrf_token` (cookie against form field) for you,
 so a page cannot sign a visitor in with a token of its own.
 
 Load `g3_auth::GOOGLE_SCHEMA` too: the web button gets a single-use nonce from
 `GOOGLE_PREPARE_PATH`, Google signs it into the ID token, and the callback uses
 it up, so a captured token cannot be posted again. A token carrying a nonce the
-server did not issue, or already used, is refused. The Android button asks
-for a nonce the same way and passes it to Credential Manager. Tokens without
+server did not issue, or already used, is refused. The Android and iOS
+buttons ask for a nonce the same way and pass it to Credential Manager or
+Google's authorization request. Tokens without
 one (an older app build or page, or a server that issued none) still sign in
 unless you set `GoogleConfig::require_nonce(true)`; turn it on once every
 client in use sends one. Rate-limit
@@ -163,7 +173,7 @@ g3-auth = { version = "0.2", features = ["google", "apple"] }
 ```
 
 ```rust
-AppleSignIn {}  // the button; Apple's redirect on the web, the system sheet on iOS
+AppleSignIn {}  // Apple's redirect on the web, the system sheet on iOS, a Custom Tab on Android
 ```
 
 ```rust
@@ -201,6 +211,14 @@ until it signs in with Apple again, so `apple_router` logs a warning at startup
 when the key is missing, incomplete or unreadable. Apple needs HTTPS and refuses `localhost`, so try
 the web flow through a tunnel. The `apple` module docs list how each sign-in is
 checked.
+
+Android signs in on Apple's web page in a Custom Tab, with the web Services ID
+and return URL, and the server hands the session back to the app: its page
+links to the App Link `<APP_ORIGIN>/open?g3_apple_handoff=<code>`
+(`AppleConfig::return_url` to change it), and the app trades that one-time
+code, with a secret it kept from the start, for the session at
+`APPLE_HANDOFF_PATH`. The app must claim `/open` as a verified App Link. See
+[docs/native-sign-in.md](docs/native-sign-in.md) for the design.
 
 ### Keeping a guest's account
 

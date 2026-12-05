@@ -35,6 +35,33 @@
 //!    code is exchanged with Apple too, and the token it returns is the one
 //!    that counts.
 //!
+//! # Android
+//!
+//! Android has no Apple account to ask, so Apple's own web page signs in, in a
+//! Custom Tab (the browser, not the app's WebView), and the server hands the
+//! session back to the app:
+//!
+//! 1. The app asks [`APPLE_PREPARE_PATH`] for a challenge with
+//!    [`ApplePrepare::handoff`]. Besides `state` and `nonce`, the server keeps a
+//!    handoff secret and answers with it, the tab's start URL and the return
+//!    link ([`AppleHandoff`]).
+//! 2. The tab opens [`APPLE_START_PATH`], which sets the `apple_state` cookie
+//!    in the browser (only for a handoff challenge) and redirects to Apple.
+//! 3. Apple posts to [`APPLE_CALLBACK_PATH`] as on the web, checked the same
+//!    way, with the same return URL. For a handoff challenge the browser gets
+//!    no session: the server keeps the signed-in account under a one-time code
+//!    for five minutes and shows a page whose button opens the return link,
+//!    `<origin>/open?g3_apple_handoff=<code>`, an App Link the app claims.
+//! 4. The app posts the code **and** its secret to [`APPLE_HANDOFF_PATH`] and
+//!    gets the session. The code alone is useless: a link that reaches another
+//!    app, or a victim's sign-in on a challenge an attacker prepared, does not
+//!    sign anyone in without the secret, which only the app that prepared the
+//!    attempt holds and which never enters the browser.
+//!
+//! It needs the web flow's Services ID and return URL (nothing new at Apple),
+//! and an App Link Android has verified: an unverified one opens in the
+//! browser, and the attempt fails safe (nobody is signed in).
+//!
 //! # Configuration
 //!
 //! | Variable | |
@@ -67,6 +94,30 @@ use serde::{Deserialize, Serialize};
 
 pub use component::{AppleSignIn, AppleSignInProps};
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_code_is_read_from_the_return_link_and_nothing_else() {
+        use super::handoff_code;
+        assert_eq!(
+            handoff_code("https://a.example/open?g3_apple_handoff=Ab12"),
+            Some("Ab12")
+        );
+        assert_eq!(
+            handoff_code("https://a.example/open?x=1&g3_apple_handoff=Ab12#f"),
+            Some("Ab12")
+        );
+        for link in [
+            "https://a.example/open",
+            "https://a.example/open?g3_apple_handoff=",
+            "https://a.example/open?g3_apple_handoff=a%20b",
+            "https://a.example/open?other=Ab12",
+        ] {
+            assert_eq!(handoff_code(link), None, "{link}");
+        }
+    }
+}
+
 #[cfg(feature = "server")]
 pub use server::{
     AppleAccount, AppleAccounts, AppleConfig, AppleIdentity, apple_router, revoke_token,
@@ -75,6 +126,18 @@ pub use server::{
 /// Where the button asks for a challenge. Public: it runs before there is a
 /// session.
 pub const APPLE_PREPARE_PATH: &str = "/api/v1/apple_signin_prepare";
+
+/// Where the Android flow's Custom Tab starts: it sets the `apple_state` cookie
+/// for a handoff challenge and redirects to Apple. Public: the browser has no
+/// session.
+pub const APPLE_START_PATH: &str = "/api/v1/apple_signin_start";
+
+/// Where the Android app exchanges the code its return link carries, with its
+/// handoff secret, for the session. Public: it is how the app signs in.
+pub const APPLE_HANDOFF_PATH: &str = "/api/v1/apple_signin_handoff";
+
+/// The query parameter of the return link that carries the one-time code.
+pub const APPLE_HANDOFF_PARAM: &str = "g3_apple_handoff";
 
 /// Where Apple, and the native flow, post the signed result. Public: the
 /// request is how a visitor becomes signed in.
@@ -91,6 +154,46 @@ pub struct ApplePrepare {
     /// g3-auth, and the client's word: validate it there.
     #[serde(default)]
     pub return_to: Option<String>,
+    /// Whether Apple's web page will sign in for an app that is not the
+    /// browser (Android's Custom Tab), so the server hands the result back
+    /// through [`APPLE_HANDOFF_PATH`] instead of a browser session. Not with
+    /// `native`.
+    #[serde(default)]
+    pub handoff: bool,
+}
+
+/// What an app needs to sign in through Apple's web page and come back: see
+/// the [module](self) docs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppleHandoff {
+    /// Where the browser starts: [`APPLE_START_PATH`] on the public origin.
+    pub start_url: String,
+    /// The App Link the server's page returns to, without a query.
+    pub return_url: String,
+    /// Sent with the returned code to [`APPLE_HANDOFF_PATH`]. Keep it in
+    /// memory; it never goes to the browser.
+    pub secret: String,
+}
+
+/// What [`APPLE_HANDOFF_PATH`] is posted, as a form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppleHandoffRedeem {
+    /// The one-time code from the return link's [`APPLE_HANDOFF_PARAM`].
+    pub code: String,
+    /// [`AppleHandoff::secret`].
+    pub secret: String,
+}
+
+/// The one-time code in a return link, if it has one.
+pub fn handoff_code(link: &str) -> Option<&str> {
+    let query = link.split_once('?')?.1;
+    let query = query.split_once('#').map_or(query, |(query, _)| query);
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == APPLE_HANDOFF_PARAM)
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// The single-use challenge the button signs in with.
@@ -104,6 +207,10 @@ pub struct AppleChallenge {
     pub state: String,
     /// Echoed back inside the identity token.
     pub nonce: String,
+    /// For a [`handoff`](ApplePrepare::handoff) challenge, how the app starts
+    /// the browser and gets the session back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<AppleHandoff>,
 }
 
 /// What a native sign-in answers: where the server would have redirected the

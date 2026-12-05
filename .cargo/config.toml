@@ -3,3 +3,9 @@
 # Apps that depend on g3-auth resolve this their own way.
 [env]
 AWS_LC_SYS_PREBUILT_NASM = "1"
+
+# Debug builds of SurrealDB 4's in-memory engine run past the 2 MiB a test
+# thread gets by default (the Apple challenge tests overflow on Linux and macOS,
+# on main as well). Test processes, under cargo test and nextest, get 8 MiB.
+# Applies to this repository's own tests; apps set their own.
+RUST_MIN_STACK = "8388608"

@@ -7,8 +7,9 @@ use super::AppleSignedIn;
 /// (the callback is a cross-site post, so the cookie must be `SameSite=None`),
 /// then hands the page to Apple. In redirect mode Apple posts the result
 /// straight to the callback and the browser follows the server's redirect, so
-/// nothing here sees it. Unused on iOS, which has the native sheet.
-#[cfg(any(not(target_os = "ios"), test))]
+/// nothing here sees it. Unused in the apps: iOS has the native sheet and
+/// Android the Custom Tab.
+#[cfg(any(not(any(target_os = "ios", target_os = "android")), test))]
 const WEB_SCRIPT: &str = r#"
 (async () => {
     const response = await fetch("/api/v1/apple_signin_prepare", {
@@ -44,7 +45,7 @@ const WEB_SCRIPT: &str = r#"
 
 /// The script with the visitor's `return_to` (JSON-encoded, so it is a string
 /// literal and nothing else) in place.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn web_script(return_to: Option<&str>) -> String {
     WEB_SCRIPT.replace("__RETURN_TO__", &serde_json::json!(return_to).to_string())
 }
@@ -81,6 +82,7 @@ async fn native_sign_in(
         .json(&super::ApplePrepare {
             native: true,
             return_to,
+            handoff: false,
         })
         .send()
         .await
@@ -128,13 +130,91 @@ async fn native_sign_in(
     serde_json::from_str(&body).map_err(|error| error.to_string())
 }
 
-/// "Sign in with Apple", on the web and iOS. Put it where the button goes.
+/// The client for Android, which has no Apple account to ask: ask the server
+/// for a handoff challenge, sign in on Apple's page in a Custom Tab, and
+/// collect the session with the code the return link brings and the secret
+/// that never left the app. See the [module](super) docs.
+#[cfg(target_os = "android")]
+async fn browser_sign_in(
+    plugins: &mut g3_native_plugins::NativePlugins,
+    return_to: Option<String>,
+) -> Result<AppleSignedIn, String> {
+    let client = dioxus::fullstack::GLOBAL_REQUEST_CLIENT
+        .get()
+        .ok_or_else(|| "The Apple sign-in client is unavailable.".to_string())?;
+    let base = dioxus::fullstack::get_server_url();
+
+    let challenge: super::AppleChallenge = client
+        .post(format!("{base}{}", super::APPLE_PREPARE_PATH))
+        .json(&super::ApplePrepare {
+            native: false,
+            return_to,
+            handoff: true,
+        })
+        .send()
+        .await
+        .map_err(|error| error.to_string())?
+        .error_for_status()
+        .map_err(|error| error.to_string())?
+        .json()
+        .await
+        .map_err(|error| error.to_string())?;
+    // A server from before the handoff answers a web challenge instead.
+    let handoff = challenge
+        .handoff
+        .ok_or_else(|| "This server cannot sign in with Apple on Android yet.".to_string())?;
+
+    plugins
+        .auth
+        .write()
+        .start_apple_auth_in_browser(&handoff.start_url, &handoff.return_url)?;
+    let start = std::time::Instant::now();
+    let link = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        // The challenge lasts ten minutes.
+        if start.elapsed() >= std::time::Duration::from_secs(600) {
+            return Err("Sign in with Apple timed out.".to_string());
+        }
+        if !plugins.auth.write().is_auth_awaiting() {
+            break plugins
+                .auth
+                .write()
+                .poll_auth_result()?
+                .ok_or_else(|| "Sign in with Apple was cancelled.".to_string())?;
+        }
+    };
+    let code = super::handoff_code(&link)
+        .ok_or_else(|| "Sign in with Apple returned no sign-in.".to_string())?
+        .to_owned();
+
+    let response = client
+        .post(format!("{base}{}", super::APPLE_HANDOFF_PATH))
+        .header("accept", "application/json")
+        .form(&super::AppleHandoffRedeem {
+            code,
+            secret: handoff.secret,
+        })
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if !response.status().is_success() {
+        return Err("Sign in with Apple could not be completed.".to_string());
+    }
+    let body = response.text().await.map_err(|error| error.to_string())?;
+    serde_json::from_str(&body).map_err(|error| error.to_string())
+}
+
+/// "Sign in with Apple", on the web, iOS and Android. Put it where the button
+/// goes.
 ///
 /// - **Web:** the button starts Apple's redirect flow; the browser is
 ///   redirected by the server once the token is checked, so there is nothing
 ///   to handle.
 /// - **iOS:** the system sheet, then `on_signed_in` is called with where the
 ///   server would have sent the browser (it navigates there by default).
+/// - **Android:** Apple's web sign-in in a Custom Tab; the server's page sends
+///   the app back with its App Link (`<origin>/open`, which the app must claim
+///   and Android verify), then as on iOS.
 /// - **No Services ID configured**, or a platform with no flow: a disabled
 ///   button, so the screen keeps its shape.
 ///
@@ -163,20 +243,24 @@ pub fn AppleSignIn(
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     let plugins = use_context::<g3_native_plugins::NativePlugins>();
 
     let configured = services_id.is_some() || super::services_id().is_some();
     let on_click = move |_| {
         error.set(None);
 
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             pending.set(true);
             let mut plugins = plugins;
             let return_to = return_to.clone();
             spawn(async move {
-                match native_sign_in(&mut plugins, return_to).await {
+                #[cfg(target_os = "ios")]
+                let result = native_sign_in(&mut plugins, return_to).await;
+                #[cfg(target_os = "android")]
+                let result = browser_sign_in(&mut plugins, return_to).await;
+                match result {
                     Ok(signed_in) => match on_signed_in {
                         Some(handler) => handler.call(signed_in),
                         None => {
@@ -189,7 +273,7 @@ pub fn AppleSignIn(
             });
         }
 
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let _ = (&on_signed_in, &mut pending);
             let _ = document::eval(&web_script(return_to.as_deref()));
@@ -223,12 +307,33 @@ mod tests {
         assert!(super::WEB_SCRIPT.contains(super::super::APPLE_PREPARE_PATH));
     }
 
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     #[test]
     fn return_to_reaches_the_script_as_a_json_string_and_nothing_else() {
         let script = super::web_script(Some(r#"/g"; alert(1); "#));
         assert!(script.contains(r#"return_to: "/g\"; alert(1); ""#));
         assert!(!script.contains("__RETURN_TO__"));
         assert!(super::web_script(None).contains("return_to: null"));
+    }
+
+    #[test]
+    fn android_signs_in_through_the_browser_and_collects_the_handoff() {
+        let source = include_str!("component.rs").replace("\r\n", "\n");
+        // A handoff challenge, the Custom Tab, then the code and the secret.
+        assert!(
+            source.contains("native: false,\n            return_to,\n            handoff: true,")
+        );
+        assert!(
+            source.contains(
+                ".start_apple_auth_in_browser(&handoff.start_url, &handoff.return_url)?;"
+            )
+        );
+        assert!(source.contains("super::handoff_code(&link)"));
+        assert!(source.contains("super::APPLE_HANDOFF_PATH"));
+        assert!(source.contains("secret: handoff.secret,"));
+        // Never Apple's web script in the app's WebView.
+        assert!(source.contains(
+            "#[cfg(not(any(target_os = \"ios\", target_os = \"android\")))]\nfn web_script"
+        ));
     }
 }

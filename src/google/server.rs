@@ -123,6 +123,7 @@ struct ReturnTo {
 #[derive(Clone, Debug)]
 pub struct GoogleConfig {
     client_id: Option<String>,
+    ios_client_id: Option<String>,
     signed_in_path: String,
     new_account_path: String,
     require_nonce: bool,
@@ -136,14 +137,15 @@ impl GoogleConfig {
     pub fn new(signed_in_path: impl Into<String>, new_account_path: impl Into<String>) -> Self {
         Self {
             client_id: None,
+            ios_client_id: None,
             signed_in_path: signed_in_path.into(),
             new_account_path: new_account_path.into(),
             require_nonce: false,
         }
     }
 
-    /// Refuse an ID token that carries no nonce. Off by default: the Android
-    /// flow cannot send one yet, nor can a page built before nonces. A token
+    /// Refuse an ID token that carries no nonce. Off by default: app builds
+    /// and pages from before nonces send none. A token
     /// that does carry one must always match a live, unused nonce, whatever
     /// this says. See the [module](super) docs.
     #[must_use]
@@ -159,12 +161,48 @@ impl GoogleConfig {
         self
     }
 
+    /// Also trust ID tokens issued to this **iOS** OAuth client, instead of
+    /// reading `GOOGLE_IOS_CLIENT_ID`. The iOS app signs in with its own
+    /// client (Google allows an iOS client only its reversed id as a
+    /// redirect), so its tokens name that client as their audience, not the
+    /// web one. Both must be in the same Google Cloud project for an account
+    /// to have the same `sub` in each.
+    #[must_use]
+    pub fn ios_client_id(mut self, client_id: impl Into<String>) -> Self {
+        self.ios_client_id = Some(client_id.into());
+        self
+    }
+
     fn resolved_client_id(&self) -> Option<String> {
         self.client_id
             .clone()
+            .filter(|id| !id.trim().is_empty())
             .or_else(|| std::env::var("GOOGLE_OAUTH_CLIENT_ID").ok())
             .or_else(|| super::client_id().map(str::to_owned))
             .filter(|id| !id.trim().is_empty())
+    }
+
+    fn resolved_ios_client_id(&self) -> Option<String> {
+        self.ios_client_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| std::env::var("GOOGLE_IOS_CLIENT_ID").ok())
+            .or_else(|| super::ios_client_id().map(str::to_owned))
+            .filter(|id| !id.trim().is_empty())
+    }
+
+    /// Every audience a token may name: the web client (which is required,
+    /// and is the one Android tokens carry) and the iOS client when there is
+    /// one.
+    fn audiences(&self) -> Option<Vec<String>> {
+        let mut audiences = vec![self.resolved_client_id()?.trim().to_owned()];
+        if let Some(ios) = self.resolved_ios_client_id() {
+            let ios = ios.trim().to_owned();
+            if !audiences.contains(&ios) {
+                audiences.push(ios);
+            }
+        }
+        Some(audiences)
     }
 }
 
@@ -186,25 +224,25 @@ struct Verifier {
 }
 
 struct CachedVerifier {
-    client_id: String,
+    client_ids: Vec<String>,
     created_at: Instant,
     client: google_oauth::AsyncClient,
 }
 
 impl Verifier {
-    /// The verifier for `client_id`, made again when the id changes or the
+    /// The verifier for `client_ids`, made again when the ids change or the
     /// cached one is older than [`VERIFIER_TTL`].
-    fn client(&self, client_id: &str) -> google_oauth::AsyncClient {
+    fn client(&self, client_ids: &[String]) -> google_oauth::AsyncClient {
         let now = Instant::now();
         let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(verifier) = cached.as_ref()
-            && reusable(&verifier.client_id, verifier.created_at, client_id, now)
+            && reusable(&verifier.client_ids, verifier.created_at, client_ids, now)
         {
             return verifier.client.clone();
         }
-        let client = google_oauth::AsyncClient::new(client_id);
+        let client = google_oauth::AsyncClient::new_with_vec(client_ids);
         *cached = Some(CachedVerifier {
-            client_id: client_id.to_owned(),
+            client_ids: client_ids.to_vec(),
             created_at: now,
             client: client.clone(),
         });
@@ -212,8 +250,8 @@ impl Verifier {
     }
 }
 
-fn reusable(cached_id: &str, created_at: Instant, client_id: &str, now: Instant) -> bool {
-    cached_id == client_id && now.saturating_duration_since(created_at) < VERIFIER_TTL
+fn reusable(cached: &[String], created_at: Instant, client_ids: &[String], now: Instant) -> bool {
+    cached == client_ids && now.saturating_duration_since(created_at) < VERIFIER_TTL
 }
 
 /// The route Google posts to. Merge it **before** the session, auth and guard
@@ -402,15 +440,15 @@ where
     U: AuthUser,
     C: Connection,
 {
-    let client_id = inner
+    let audiences = inner
         .config
-        .resolved_client_id()
+        .audiences()
         .ok_or("GOOGLE_OAUTH_CLIENT_ID is not configured.")?;
-    // Checks the signature, issuer, audience and expiry. The audience is why
-    // the web client id must be the one the token was issued for.
+    // Checks the signature, issuer, audience and expiry. The audience is the
+    // web client for the web button and Android, the iOS client for iOS.
     let payload = inner
         .verifier
-        .client(&client_id)
+        .client(&audiences)
         .validate_id_token(credential)
         .await
         .map_err(|error| error.to_string())?;
@@ -564,15 +602,18 @@ mod tests {
     #[test]
     fn the_verifier_is_shared_until_the_client_id_changes_or_it_ages_out() {
         let start = Instant::now();
-        assert!(reusable("web", start, "web", start));
+        let web = vec!["web".to_owned()];
+        let both = vec!["web".to_owned(), "ios".to_owned()];
+        assert!(reusable(&web, start, &web, start));
         assert!(reusable(
-            "web",
+            &web,
             start,
-            "web",
+            &web,
             start + VERIFIER_TTL - Duration::from_secs(1)
         ));
-        assert!(!reusable("web", start, "web", start + VERIFIER_TTL));
-        assert!(!reusable("web", start, "other", start));
+        assert!(!reusable(&web, start, &web, start + VERIFIER_TTL));
+        assert!(!reusable(&web, start, &["other".to_owned()], start));
+        assert!(!reusable(&web, start, &both, start), "an iOS client added");
     }
 
     #[test]
@@ -583,6 +624,33 @@ mod tests {
         // Falls through to the environment, which this test does not set.
         if std::env::var("GOOGLE_OAUTH_CLIENT_ID").is_err() && super::super::client_id().is_none() {
             assert_eq!(blank.resolved_client_id(), None);
+        }
+    }
+
+    #[test]
+    fn ios_tokens_are_accepted_beside_web_ones() {
+        let config = GoogleConfig::new("/home", "/welcome")
+            .client_id("web.apps.googleusercontent.com")
+            .ios_client_id(" ios.apps.googleusercontent.com ");
+        assert_eq!(
+            config.audiences().unwrap(),
+            [
+                "web.apps.googleusercontent.com",
+                "ios.apps.googleusercontent.com"
+            ]
+        );
+        // The same id twice is one audience.
+        let same = GoogleConfig::new("/", "/")
+            .client_id("web")
+            .ios_client_id("web");
+        assert_eq!(same.audiences().unwrap(), ["web"]);
+        // The web client stays required: it is what the web button and
+        // Android sign in with.
+        if std::env::var("GOOGLE_OAUTH_CLIENT_ID").is_err() && super::super::client_id().is_none() {
+            assert_eq!(
+                GoogleConfig::new("/", "/").ios_client_id("ios").audiences(),
+                None
+            );
         }
     }
 }

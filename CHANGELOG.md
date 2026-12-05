@@ -6,6 +6,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Sign in with Google on iOS.** `GoogleSignIn` opens Google's sign-in in the
+  system's authentication browser (`ASWebAuthenticationSession`, through
+  g3-native-plugins) with the app's **iOS** OAuth client, and posts the ID
+  token to the same callback, with the same nonce, as Android. Set
+  `GOOGLE_IOS_CLIENT_ID` at build time (or the new `ios_client_id` prop) and on
+  the server (or `GoogleConfig::ios_client_id`), which now accepts tokens
+  issued to the iOS client beside the web one. Without it the iOS button stays
+  disabled, as before.
+- **Sign in with Apple on Android.** `AppleSignIn` opens Apple's web sign-in in
+  a Custom Tab and collects the session through a one-time code the server's
+  page hands back with the App Link `<APP_ORIGIN>/open?g3_apple_handoff=…`,
+  redeemed with a secret only the app holds. New public paths
+  `APPLE_START_PATH` and `APPLE_HANDOFF_PATH`, `ApplePrepare::handoff`,
+  `AppleChallenge::handoff`, `AppleConfig::return_url`, and
+  `apple::handoff_code`. **Reload `APPLE_SCHEMA`**: it adds
+  `apple_challenge.handoff_secret` and the `apple_handoff` table.
+- Needs g3-native-plugins with `start_apple_auth_in_browser` and iOS
+  `start_google_auth` (its `[Unreleased]`).
+
+### Changed
+
+- `ApplePrepare` and `AppleChallenge` have a new field each (`handoff`), so
+  code building them with a struct literal must add it (`handoff: false`,
+  `handoff: None`). Their JSON is unchanged for existing clients.
+
 ### Changed
 
 - Resend account email now uses the official `resend-rs` SDK over HTTPS.

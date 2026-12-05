@@ -3,10 +3,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::{
     Form, Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
-    routing::post,
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -14,7 +14,9 @@ use surrealdb::{Connection, Surreal};
 use surrealdb_types::SurrealValue;
 
 use super::{
-    APPLE_CALLBACK_PATH, APPLE_PREPARE_PATH, AppleChallenge, ApplePrepare, AppleSignedIn, tokens,
+    APPLE_CALLBACK_PATH, APPLE_HANDOFF_PARAM, APPLE_HANDOFF_PATH, APPLE_PREPARE_PATH,
+    APPLE_START_PATH, AppleChallenge, AppleHandoff, AppleHandoffRedeem, ApplePrepare,
+    AppleSignedIn, tokens,
 };
 use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in};
 
@@ -23,6 +25,10 @@ use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in};
 // paths are one decision.
 inventory::submit!(PublicEndpoint::new(APPLE_PREPARE_PATH));
 inventory::submit!(PublicEndpoint::new(APPLE_CALLBACK_PATH));
+// The Android flow's: the browser starting at Apple, and the app collecting
+// the session afterwards. Neither has a session yet.
+inventory::submit!(PublicEndpoint::new(APPLE_START_PATH));
+inventory::submit!(PublicEndpoint::new(APPLE_HANDOFF_PATH));
 
 /// Who Apple says the visitor is. Only `subject` is guaranteed.
 #[derive(Clone, Debug)]
@@ -105,6 +111,7 @@ pub struct AppleConfig {
     services_id: Option<String>,
     native_client_id: Option<String>,
     origin: Option<String>,
+    return_url: Option<String>,
 }
 
 impl AppleConfig {
@@ -118,6 +125,7 @@ impl AppleConfig {
             services_id: None,
             native_client_id: None,
             origin: None,
+            return_url: None,
         }
     }
 
@@ -140,6 +148,15 @@ impl AppleConfig {
     #[must_use]
     pub fn origin(mut self, origin: impl Into<String>) -> Self {
         self.origin = Some(origin.into());
+        self
+    }
+
+    /// The App Link the Android flow returns to, instead of `<origin>/open`.
+    /// The app must claim it (and Android verify the claim); give it without
+    /// a query.
+    #[must_use]
+    pub fn return_url(mut self, url: impl Into<String>) -> Self {
+        self.return_url = Some(url.into());
         self
     }
 
@@ -166,13 +183,32 @@ impl AppleConfig {
     /// `http://localhost:8080`; a release build has none, and
     /// [`apple_router`] refuses to start that way.
     fn redirect_uri(&self) -> Option<String> {
+        Some(format!("{}{APPLE_CALLBACK_PATH}", self.public_origin()?))
+    }
+
+    /// The public origin without a trailing slash, with the debug fallback.
+    fn public_origin(&self) -> Option<String> {
         let origin = self
             .resolved_origin()
             .or_else(|| cfg!(debug_assertions).then(|| "http://localhost:8080".into()))?;
+        Some(origin.trim_end_matches('/').to_owned())
+    }
+
+    /// Where the Android flow's browser starts for `state`.
+    fn start_url(&self, state: &str) -> Option<String> {
         Some(format!(
-            "{}{APPLE_CALLBACK_PATH}",
-            origin.trim_end_matches('/')
+            "{}{APPLE_START_PATH}?state={state}",
+            self.public_origin()?
         ))
+    }
+
+    /// The App Link the Android flow returns to.
+    fn android_return_url(&self) -> Option<String> {
+        self.return_url
+            .clone()
+            .filter(|url| !url.trim().is_empty())
+            .map(|url| url.trim().to_owned())
+            .or_else(|| Some(format!("{}/open", self.public_origin()?)))
     }
 }
 
@@ -267,7 +303,10 @@ where
         accounts: Box::new(accounts),
     });
 
-    let prepare = Router::new().route(APPLE_PREPARE_PATH, post(prepare::<U, C>));
+    let prepare = Router::new()
+        .route(APPLE_PREPARE_PATH, post(prepare::<U, C>))
+        .route(APPLE_START_PATH, get(start::<U, C>))
+        .route(APPLE_HANDOFF_PATH, post(redeem::<U, C>));
     let callback = crate::csrf::protect(
         Router::new().route(APPLE_CALLBACK_PATH, post(callback::<U, C>)),
         crate::csrf::DoubleSubmit::APPLE,
@@ -288,6 +327,7 @@ struct Challenge {
     native: bool,
     redirect_uri: Option<String>,
     return_to: Option<String>,
+    handoff_secret: Option<String>,
 }
 
 async fn prepare<U, C>(
@@ -299,7 +339,18 @@ where
     U: AuthUser,
     C: Connection,
 {
-    let ApplePrepare { native, return_to } = body.map(|Json(body)| body).unwrap_or_default();
+    let ApplePrepare {
+        native,
+        return_to,
+        handoff,
+    } = body.map(|Json(body)| body).unwrap_or_default();
+    if native && handoff {
+        return (
+            StatusCode::BAD_REQUEST,
+            "A sign-in is either native or handed off, not both.",
+        )
+            .into_response();
+    }
     // Opaque to us, but bounded: it is stored and handed back to the app.
     let return_to = return_to.filter(|value| value.len() <= MAX_RETURN_TO);
     let Some(services_id) = inner.config.resolved_services_id() else {
@@ -321,8 +372,27 @@ where
         };
         Some(redirect_uri)
     };
+    let return_url = if handoff {
+        let Some(return_url) = inner.config.android_return_url() else {
+            return (
+                StatusCode::NOT_FOUND,
+                "Sign in with Apple is not configured.",
+            )
+                .into_response();
+        };
+        Some(return_url)
+    } else {
+        None
+    };
     let started = async {
-        let issued = issue(&context.db, native, redirect_uri.clone(), return_to).await?;
+        let issued = issue(
+            &context.db,
+            native,
+            handoff,
+            redirect_uri.clone(),
+            return_to,
+        )
+        .await?;
         // This request is same-site and carries the session; Apple's post
         // back will not. The `state` it returns with names who started it.
         if let Some(issued) = &issued {
@@ -336,13 +406,24 @@ where
         surrealdb::Result::Ok(issued)
     };
     match started.await {
-        Ok(Some(issued)) => Json(AppleChallenge {
-            services_id,
-            redirect_uri: redirect_uri.unwrap_or_default(),
-            state: issued.state,
-            nonce: issued.nonce,
-        })
-        .into_response(),
+        Ok(Some(issued)) => {
+            let handoff = match (return_url, issued.handoff_secret) {
+                (Some(return_url), Some(secret)) => Some(AppleHandoff {
+                    start_url: inner.config.start_url(&issued.state).unwrap_or_default(),
+                    return_url,
+                    secret,
+                }),
+                _ => None,
+            };
+            Json(AppleChallenge {
+                services_id,
+                redirect_uri: redirect_uri.unwrap_or_default(),
+                state: issued.state,
+                nonce: issued.nonce,
+                handoff,
+            })
+            .into_response()
+        }
         Ok(None) | Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not start Sign in with Apple.",
@@ -358,16 +439,20 @@ const MAX_RETURN_TO: usize = 512;
 async fn issue<C: Connection>(
     db: &Surreal<C>,
     native: bool,
+    handoff: bool,
     redirect_uri: Option<String>,
     return_to: Option<String>,
 ) -> surrealdb::Result<Option<Issued>> {
     db.query(
         "DELETE apple_challenge WHERE expires_at < time::now(); \
          CREATE apple_challenge SET state = rand::string(40), nonce = rand::string(40), \
-         native = $native, redirect_uri = $redirect_uri, return_to = $return_to, expires_at = time::now() + 10m \
-         RETURN state, nonce;",
+         native = $native, redirect_uri = $redirect_uri, return_to = $return_to, \
+         handoff_secret = IF $handoff THEN rand::string(40) ELSE NONE END, \
+         expires_at = time::now() + 10m \
+         RETURN state, nonce, handoff_secret;",
     )
     .bind(("native", native))
+    .bind(("handoff", handoff))
     .bind(("redirect_uri", redirect_uri))
     .bind(("return_to", return_to))
     .await?
@@ -392,6 +477,266 @@ async fn consume<C: Connection>(
 struct Issued {
     state: String,
     nonce: String,
+    handoff_secret: Option<String>,
+}
+
+/// What the Android flow's browser needs from a live handoff challenge.
+#[derive(Deserialize, SurrealValue)]
+struct Started {
+    nonce: String,
+    redirect_uri: Option<String>,
+}
+
+/// A live handoff challenge's nonce and return URL, without using it up: the
+/// callback does that. `None` for any other challenge, so the start path
+/// cannot set the cookie for a web sign-in.
+async fn started<C: Connection>(
+    db: &Surreal<C>,
+    state: &str,
+) -> surrealdb::Result<Option<Started>> {
+    Ok(db
+        .query(
+            "SELECT nonce, redirect_uri FROM apple_challenge \
+             WHERE state = $state AND handoff_secret != NONE AND expires_at > time::now() LIMIT 1",
+        )
+        .bind(("state", state.to_owned()))
+        .await?
+        .take::<Vec<Started>>(0)?
+        .into_iter()
+        .next())
+}
+
+/// Keeps a finished handoff sign-in for the app, sweeping expired ones.
+/// Returns the one-time code.
+async fn hand_off<C: Connection>(
+    db: &Surreal<C>,
+    secret: &str,
+    user: &str,
+    signed_in: &AppleSignedIn,
+) -> surrealdb::Result<Option<String>> {
+    db.query(
+        "DELETE apple_handoff WHERE expires_at < time::now(); \
+         CREATE apple_handoff SET code = rand::string(40), secret = $secret, user = $user, \
+         is_new = $is_new, destination = $destination, expires_at = time::now() + 5m \
+         RETURN VALUE code;",
+    )
+    .bind(("secret", secret.to_owned()))
+    .bind(("user", user.to_owned()))
+    .bind(("is_new", signed_in.is_new))
+    .bind(("destination", signed_in.destination.clone()))
+    .await?
+    .take::<Option<String>>(1)
+}
+
+#[derive(Deserialize, SurrealValue)]
+struct HandedOff {
+    user: String,
+    is_new: bool,
+    destination: String,
+}
+
+/// Uses up a handoff. Single use, and only with its secret: a wrong secret
+/// finds nothing and leaves it for the app.
+async fn collect<C: Connection>(
+    db: &Surreal<C>,
+    code: &str,
+    secret: &str,
+) -> surrealdb::Result<Option<HandedOff>> {
+    Ok(db
+        .query(
+            "DELETE apple_handoff WHERE code = $code AND secret = $secret \
+             AND expires_at > time::now() RETURN BEFORE",
+        )
+        .bind(("code", code.to_owned()))
+        .bind(("secret", secret.to_owned()))
+        .await?
+        .take::<Vec<HandedOff>>(0)?
+        .into_iter()
+        .next())
+}
+
+/// Apple's authorization URL for a web sign-in that posts back to
+/// `redirect_uri`, as Apple's own script builds it.
+fn authorize_url(services_id: &str, redirect_uri: &str, state: &str, nonce: &str) -> String {
+    let query = [
+        ("client_id", services_id),
+        ("redirect_uri", redirect_uri),
+        ("response_type", "code id_token"),
+        ("scope", "name email"),
+        ("response_mode", "form_post"),
+        ("state", state),
+        ("nonce", nonce),
+    ]
+    .into_iter()
+    .map(|(key, value)| {
+        // `%20`, not the form encoding's `+`, as Apple's script sends it.
+        let value: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+        format!("{key}={}", value.replace('+', "%20"))
+    })
+    .collect::<Vec<_>>()
+    .join("&");
+    format!("https://appleid.apple.com/auth/authorize?{query}")
+}
+
+/// The `apple_state` cookie the callback's double submit reads, as the web
+/// button sets it.
+fn state_cookie(state: &str) -> String {
+    format!("apple_state={state}; Max-Age=600; Path=/; HttpOnly; Secure; SameSite=None")
+}
+
+#[derive(Deserialize)]
+struct StartQuery {
+    state: String,
+}
+
+/// The Android flow's first page in the browser: the `apple_state` cookie the
+/// callback checks, then Apple. Only for a live handoff challenge: for a web
+/// one this would let any page give a visitor's browser the cookie for a
+/// challenge it did not start, which is what the cookie is there to prevent.
+async fn start<U, C>(
+    State(inner): State<Arc<Inner<C>>>,
+    context: SessionContext<U, C>,
+    Query(query): Query<StartQuery>,
+) -> Response
+where
+    U: AuthUser,
+    C: Connection,
+{
+    let expired = || {
+        (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            "This sign-in has expired. Return to the app and try again.",
+        )
+            .into_response()
+    };
+    let Some(services_id) = inner.config.resolved_services_id() else {
+        return expired();
+    };
+    let Ok(Some(challenge)) = started(&context.db, &query.state).await else {
+        return expired();
+    };
+    let Some(redirect_uri) = challenge.redirect_uri else {
+        return expired();
+    };
+    let mut response = Redirect::to(&authorize_url(
+        &services_id,
+        &redirect_uri,
+        &query.state,
+        &challenge.nonce,
+    ))
+    .into_response();
+    if let Ok(cookie) = state_cookie(&query.state).parse() {
+        response.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+/// Escapes text for an HTML attribute or element.
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The return link for a handoff code.
+fn return_link(return_url: &str, code: &str) -> String {
+    format!("{return_url}?{APPLE_HANDOFF_PARAM}={code}")
+}
+
+/// The page the browser shows once Apple's post checks out, for an app that
+/// is not the browser. A button, not a redirect: a browser opens an App Link
+/// in its app on a tap, but may load a redirect to one as a web page, where
+/// the code would be lost.
+fn handoff_page(link: &str) -> Response {
+    let link = escape_html(link);
+    let page = format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Return to the app</title>
+<style>
+body {{ font: 17px/1.4 system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; }}
+main {{ max-width: 22rem; padding: 2rem; text-align: center; }}
+a {{ display: block; padding: 0.9rem 1rem; border-radius: 0.6rem; background: CanvasText; color: Canvas; text-decoration: none; font-weight: 600; }}
+</style>
+</head>
+<body>
+<main>
+<h1>Signed in with Apple</h1>
+<p>Return to the app to finish signing in.</p>
+<a href="{link}">Return to the app</a>
+</main>
+</body>
+</html>
+"#
+    );
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'",
+            ),
+        ],
+        Html(page),
+    )
+        .into_response()
+}
+
+/// The Android app collects its sign-in: the code from the return link and
+/// the secret from the challenge, both once. Refuses a browser (a request with
+/// an `Origin`): an app's HTTP client sends none, and a page that could post
+/// its own code and secret here would sign the visitor into its account.
+async fn redeem<U, C>(
+    context: SessionContext<U, C>,
+    headers: HeaderMap,
+    Form(form): Form<AppleHandoffRedeem>,
+) -> Response
+where
+    U: AuthUser,
+    C: Connection,
+{
+    if headers.contains_key(header::ORIGIN) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Sign in with Apple could not be completed.",
+        )
+            .into_response();
+    }
+    match collect(&context.db, &form.code, &form.secret).await {
+        Ok(Some(handed_off)) => {
+            sign_in::start_session(&context.auth_session, handed_off.user);
+            Json(AppleSignedIn {
+                destination: handed_off.destination,
+                is_new: handed_off.is_new,
+            })
+            .into_response()
+        }
+        Ok(None) => (
+            StatusCode::BAD_REQUEST,
+            "The sign-in expired or was already used.",
+        )
+            .into_response(),
+        Err(error) => {
+            eprintln!("Sign in with Apple could not be handed off: {error}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Sign in with Apple could not be completed.",
+            )
+                .into_response()
+        }
+    }
 }
 
 /// Apple's web form fields, and the native plugin's envelope in `credential`.
@@ -505,8 +850,9 @@ where
         .and_then(|value| value.to_str().ok())
         .is_some_and(|accept| accept.contains("application/json"));
     match sign_in(&inner, &context, form).await {
-        Ok(signed_in) if wants_json => Json(signed_in).into_response(),
-        Ok(signed_in) => Redirect::to(&signed_in.destination).into_response(),
+        Ok(Outcome::Session(signed_in)) if wants_json => Json(signed_in).into_response(),
+        Ok(Outcome::Session(signed_in)) => Redirect::to(&signed_in.destination).into_response(),
+        Ok(Outcome::HandOff(link)) => handoff_page(&link),
         Err(message) => {
             // The reason can name a token; keep it in the log, not the page.
             eprintln!("Sign in with Apple failed: {message}");
@@ -519,11 +865,19 @@ where
     }
 }
 
+/// How a checked callback ends.
+enum Outcome {
+    /// This request's session is signed in.
+    Session(AppleSignedIn),
+    /// The app collects the session: the browser is shown this return link.
+    HandOff(String),
+}
+
 async fn sign_in<U, C>(
     inner: &Inner<C>,
     context: &SessionContext<U, C>,
     form: CallbackForm,
-) -> Result<AppleSignedIn, String>
+) -> Result<Outcome, String>
 where
     U: AuthUser,
     C: Connection,
@@ -601,8 +955,6 @@ where
         .await
         .map_err(|error| error.to_string())?;
 
-    // A new session id: a native callback arrives with the session it had.
-    sign_in::start_session(&context.auth_session, account.user_id);
     let destination = inner
         .accounts
         .destination(account.is_new, challenge.return_to.as_deref())
@@ -613,10 +965,28 @@ where
                 inner.config.signed_in_path.clone()
             }
         });
-    Ok(AppleSignedIn {
+    let signed_in = AppleSignedIn {
         destination,
         is_new: account.is_new,
-    })
+    };
+
+    // An app's sign-in through the browser: the browser gets no session, the
+    // app collects it with the code and its secret.
+    if let Some(secret) = challenge.handoff_secret.as_deref() {
+        let return_url = inner
+            .config
+            .android_return_url()
+            .ok_or("No return link is configured for Sign in with Apple.")?;
+        let code = hand_off(&context.db, secret, &account.user_id, &signed_in)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("The sign-in could not be handed off.")?;
+        return Ok(Outcome::HandOff(return_link(&return_url, &code)));
+    }
+
+    // A new session id: a native callback arrives with the session it had.
+    sign_in::start_session(&context.auth_session, account.user_id);
+    Ok(Outcome::Session(signed_in))
 }
 
 #[cfg(test)]
@@ -652,6 +1022,7 @@ mod tests {
         let issued = issue(
             &db,
             false,
+            false,
             Some("https://a.example/cb".into()),
             Some("/games".into()),
         )
@@ -679,14 +1050,14 @@ mod tests {
     #[tokio::test]
     async fn an_expired_challenge_is_refused_and_swept() {
         let db = database().await;
-        let issued = issue(&db, true, None, None).await.unwrap().unwrap();
+        let issued = issue(&db, true, false, None, None).await.unwrap().unwrap();
         db.query("UPDATE apple_challenge SET expires_at = time::now() - 1s")
             .await
             .unwrap()
             .check()
             .unwrap();
         assert!(consume(&db, &issued.state).await.unwrap().is_none());
-        issue(&db, false, None, None).await.unwrap().unwrap();
+        issue(&db, false, false, None, None).await.unwrap().unwrap();
         let left: Vec<serde_json::Value> = db
             .query("SELECT * FROM apple_challenge")
             .await
@@ -700,6 +1071,8 @@ mod tests {
     fn the_callbacks_are_public_because_they_are_how_a_visitor_signs_in() {
         assert!(crate::is_public_endpoint(APPLE_PREPARE_PATH));
         assert!(crate::is_public_endpoint(APPLE_CALLBACK_PATH));
+        assert!(crate::is_public_endpoint(APPLE_START_PATH));
+        assert!(crate::is_public_endpoint(APPLE_HANDOFF_PATH));
         assert!(!crate::is_public_endpoint(
             "/api/v1/apple_signin_callback/extra"
         ));
@@ -789,5 +1162,154 @@ mod tests {
         assert_eq!(clean_name(Some("   ".into())), None);
         assert_eq!(clean_name(None), None);
         assert_eq!(clean_name(Some("x".repeat(100))).unwrap().len(), 80);
+    }
+
+    #[tokio::test]
+    async fn only_a_handoff_challenge_has_a_secret_and_a_start() {
+        let db = database().await;
+        let web = issue(&db, false, false, Some("https://a.example/cb".into()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(web.handoff_secret, None);
+        assert!(
+            started(&db, &web.state).await.unwrap().is_none(),
+            "the start path never sets the cookie for a web sign-in"
+        );
+
+        let app = issue(&db, false, true, Some("https://a.example/cb".into()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        let secret = app.handoff_secret.clone().expect("a handoff secret");
+        assert_eq!(secret.len(), 40);
+        assert_ne!(secret, app.state);
+        assert_ne!(secret, app.nonce);
+        let start = started(&db, &app.state).await.unwrap().expect("startable");
+        assert_eq!(start.nonce, app.nonce);
+        assert_eq!(start.redirect_uri.as_deref(), Some("https://a.example/cb"));
+        // Starting does not use the challenge up; the callback does.
+        assert!(started(&db, &app.state).await.unwrap().is_some());
+        let taken = consume(&db, &app.state).await.unwrap().expect("consumed");
+        assert_eq!(taken.handoff_secret.as_deref(), Some(secret.as_str()));
+        assert!(started(&db, &app.state).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_handoff_is_collected_once_and_only_with_its_secret() {
+        let db = database().await;
+        let signed_in = AppleSignedIn {
+            destination: "/home".into(),
+            is_new: true,
+        };
+        let code = hand_off(&db, "secret", "k3j2h1", &signed_in)
+            .await
+            .unwrap()
+            .expect("a code");
+        assert_eq!(code.len(), 40);
+        assert!(
+            collect(&db, &code, "wrong").await.unwrap().is_none(),
+            "the code alone is not enough"
+        );
+        let handed = collect(&db, &code, "secret")
+            .await
+            .unwrap()
+            .expect("collected, the wrong secret did not use it up");
+        assert_eq!(handed.user, "k3j2h1");
+        assert!(handed.is_new);
+        assert_eq!(handed.destination, "/home");
+        assert!(
+            collect(&db, &code, "secret").await.unwrap().is_none(),
+            "single use"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_handoff_is_refused_and_swept() {
+        let db = database().await;
+        let signed_in = AppleSignedIn {
+            destination: "/".into(),
+            is_new: false,
+        };
+        let code = hand_off(&db, "s", "u", &signed_in).await.unwrap().unwrap();
+        db.query("UPDATE apple_handoff SET expires_at = time::now() - 1s")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        assert!(collect(&db, &code, "s").await.unwrap().is_none());
+        hand_off(&db, "s", "u", &signed_in).await.unwrap().unwrap();
+        let left: Vec<serde_json::Value> = db
+            .query("SELECT * FROM apple_handoff")
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        assert_eq!(left.len(), 1, "handing off swept the expired one");
+    }
+
+    #[test]
+    fn the_browser_starts_at_apple_with_the_challenge_and_the_web_return_url() {
+        let url = authorize_url(
+            "net.example.web",
+            "https://app.example.com/api/v1/apple_signin_callback",
+            "st",
+            "no",
+        );
+        assert_eq!(
+            url,
+            "https://appleid.apple.com/auth/authorize?client_id=net.example.web\
+             &redirect_uri=https%3A%2F%2Fapp.example.com%2Fapi%2Fv1%2Fapple_signin_callback\
+             &response_type=code%20id_token&scope=name%20email&response_mode=form_post\
+             &state=st&nonce=no"
+        );
+        // The cookie the callback's double submit compares with `state`.
+        let cookie = state_cookie("st");
+        assert!(cookie.starts_with("apple_state=st;"));
+        for part in ["Secure", "SameSite=None", "Path=/", "Max-Age=600"] {
+            assert!(cookie.contains(part), "{cookie} lacks {part}");
+        }
+        assert_eq!(crate::csrf::DoubleSubmit::APPLE.cookie, "apple_state");
+    }
+
+    #[test]
+    fn the_android_flow_starts_and_returns_on_the_public_origin() {
+        let config = AppleConfig::new("/home", "/welcome").origin("https://app.example.com/");
+        assert_eq!(
+            config.start_url("st").as_deref(),
+            Some("https://app.example.com/api/v1/apple_signin_start?state=st")
+        );
+        assert_eq!(
+            config.android_return_url().as_deref(),
+            Some("https://app.example.com/open")
+        );
+        let custom = config.return_url(" https://links.example.com/signed-in ");
+        assert_eq!(
+            custom.android_return_url().as_deref(),
+            Some("https://links.example.com/signed-in")
+        );
+        assert_eq!(
+            return_link("https://app.example.com/open", "Ab12"),
+            "https://app.example.com/open?g3_apple_handoff=Ab12"
+        );
+        assert_eq!(
+            super::super::handoff_code(&return_link("https://app.example.com/open", "Ab12")),
+            Some("Ab12")
+        );
+    }
+
+    #[test]
+    fn the_handoff_page_links_back_and_runs_nothing() {
+        let response = handoff_page("https://app.example.com/open?g3_apple_handoff=Ab12&x=\"<");
+        let headers = response.headers();
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert!(
+            headers[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .starts_with("default-src 'none'")
+        );
+        assert_eq!(escape_html("a&b\"<'>"), "a&amp;b&quot;&lt;&#39;&gt;");
     }
 }

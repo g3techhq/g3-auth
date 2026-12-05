@@ -23,9 +23,10 @@
 //! renewed by the page well before then) and hands it to Google, which signs
 //! it into the ID token. The callback consumes it, so a token captured on the
 //! way cannot be posted again. A token without a nonce is still accepted
-//! unless [`GoogleConfig::require_nonce`] is on. The Android button asks
-//! for a nonce the same way and hands it to Credential Manager; it signs in
-//! without one when the server issues none. Builds of an app from before
+//! unless [`GoogleConfig::require_nonce`] is on. The Android and iOS buttons
+//! ask for a nonce the same way and hand it to Credential Manager or Google's
+//! authorization request; they sign in without one when the server issues
+//! none. Builds of an app from before
 //! nonces, and pages from before this release, send none either: turn
 //! `require_nonce` on once every client in use sends one.
 //!
@@ -34,6 +35,19 @@
 //! client (see [`client_id`]) and at run time by the server. Android needs an
 //! Android OAuth client for the app's package and signing key in the same
 //! Google Cloud project, or the system flow returns no token.
+//!
+//! # iOS
+//!
+//! Google refuses OAuth in an embedded WebView, which is what an app's UI is,
+//! so the iOS button signs in in the system's authentication browser
+//! (`ASWebAuthenticationSession`, through g3-native-plugins): Google's
+//! authorization code with PKCE, for an **iOS** OAuth client in the same
+//! project, exchanged on the device for an ID token. The token is posted to
+//! the same callback as Android's, with the same nonce, and names the iOS
+//! client as its audience, so the server must know that client too:
+//! `GOOGLE_IOS_CLIENT_ID` at build time for the button and at run time for
+//! the server (or [`GoogleConfig::ios_client_id`]). App Store guideline 4.8
+//! asks for Sign in with Apple wherever Google is offered on iOS.
 
 mod component;
 
@@ -86,6 +100,16 @@ pub struct GoogleSignedIn {
     pub destination: String,
     /// Whether this sign-in created the account.
     pub is_new: bool,
+}
+
+/// The Google OAuth **iOS** client id, if one is configured: the client the
+/// iOS button signs in with ([`GoogleSignIn`]'s `ios_client_id`). Compiled into
+/// the client from `GOOGLE_IOS_CLIENT_ID` like [`client_id`], and read from the
+/// environment at run time by the server, which accepts tokens issued to it
+/// beside the web client's.
+pub fn ios_client_id() -> Option<&'static str> {
+    const BUILT_IN: Option<&str> = option_env!("GOOGLE_IOS_CLIENT_ID");
+    BUILT_IN.filter(|id| !id.trim().is_empty())
 }
 
 /// The Google OAuth web client id, if one is configured. Compiled into the

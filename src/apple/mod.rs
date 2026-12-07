@@ -62,6 +62,18 @@
 //! and an App Link Android has verified: an unverified one opens in the
 //! browser, and the attempt fails safe (nobody is signed in).
 //!
+//! # Desktop
+//!
+//! A desktop app (with the `apple-desktop` feature) runs the Android flow in
+//! the system browser. Apple takes only HTTPS return URLs, so Apple still
+//! returns to the server; what changes is the last hop. The app asks with
+//! [`ApplePrepare::loopback_port`], the port of a listener it holds on
+//! `127.0.0.1`, and once Apple's post checks out the server redirects the
+//! browser to `http://127.0.0.1:<port>/?g3_apple_handoff=<code>` instead of
+//! showing the App Link's page. The app redeems the code with its secret as
+//! on Android, so a code that reaches another program on the machine is as
+//! useless as one that reaches another app.
+//!
 //! # Configuration
 //!
 //! | Variable | |
@@ -83,6 +95,12 @@
 //! Apple is configured without a complete, readable key.
 
 mod component;
+
+#[cfg(all(
+    feature = "apple-desktop",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+mod desktop;
 
 #[cfg(feature = "server")]
 mod server;
@@ -160,6 +178,12 @@ pub struct ApplePrepare {
     /// `native`.
     #[serde(default)]
     pub handoff: bool,
+    /// For a handoff from a desktop app: the port of the app's one-request
+    /// listener on `127.0.0.1`, which the server's page then redirects to
+    /// (`http://127.0.0.1:<port>/?g3_apple_handoff=<code>`) instead of the App
+    /// Link. Only with `handoff`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loopback_port: Option<u16>,
 }
 
 /// What an app needs to sign in through Apple's web page and come back: see

@@ -20,6 +20,7 @@ check:
     cargo check --features "server google apple rate-limit"
     cargo check --features email
     cargo check --features "mobile desktop"
+    cargo check --features "google-desktop apple-desktop desktop"
     cargo check --features record-id
     cargo check --target wasm32-unknown-unknown
     cargo check --target wasm32-unknown-unknown --features "google apple record-id"
@@ -36,11 +37,12 @@ lint:
 
 lint-strict:
     cargo clippy --all-targets --no-deps --features "server google apple rate-limit email" -- -D warnings
+    cargo clippy --all-targets --no-deps --features "server google-desktop apple-desktop" -- -D warnings
     cargo clippy --no-deps --target wasm32-unknown-unknown --features "google apple record-id" -- -D warnings
     cargo clippy --manifest-path macros/Cargo.toml --all-targets --no-deps -- -D warnings
 
 test:
-    cargo nextest run --features "server google apple rate-limit email"
+    cargo nextest run --features "server google-desktop apple-desktop rate-limit email"
     cargo nextest run --manifest-path macros/Cargo.toml --no-tests pass
     cargo test --doc --features "server google apple rate-limit email"
     cargo test --doc --manifest-path macros/Cargo.toml

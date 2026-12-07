@@ -16,6 +16,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the server (or `GoogleConfig::ios_client_id`), which now accepts tokens
   issued to the iOS client beside the web one. Without it the iOS button stays
   disabled, as before.
+- **Sign in with Google in desktop apps** (Dioxus Native, or the desktop web
+  view), behind the new `google-desktop` feature. `GoogleSignIn` opens
+  Google's sign-in in the system browser with a **Desktop app** OAuth client,
+  PKCE and a one-request listener on `127.0.0.1` (RFC 8252), exchanges the
+  code in the app and posts the ID token to the same callback, with the same
+  nonce, as the phones. Set `GOOGLE_DESKTOP_CLIENT_ID` and
+  `GOOGLE_DESKTOP_CLIENT_SECRET` at build time (or the new
+  `desktop_client_id` prop) and `GOOGLE_DESKTOP_CLIENT_ID` on the server (or
+  `GoogleConfig::desktop_client_id`), which then accepts tokens issued to it.
+- **Sign in with Apple in desktop apps**, behind the new `apple-desktop`
+  feature: Android's handoff in the system browser. The app names the port of
+  a listener on `127.0.0.1` in the new `ApplePrepare::loopback_port`, and the
+  server redirects the browser there with the one-time code once Apple's post
+  checks out, instead of showing the App Link's page. **Reload
+  `APPLE_SCHEMA`**: it adds `apple_challenge.return_url`.
 - **Sign in with Apple on Android.** `AppleSignIn` opens Apple's web sign-in in
   a Custom Tab and collects the session through a one-time code the server's
   page hands back with the App Link `<APP_ORIGIN>/open?g3_apple_handoff=…`,

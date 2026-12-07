@@ -128,6 +128,12 @@ pub mod google;
 #[cfg(feature = "server")]
 mod guard;
 
+#[cfg(all(
+    any(feature = "google-desktop", feature = "apple-desktop"),
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+mod loopback;
+
 #[cfg(feature = "server")]
 mod public;
 

@@ -57,6 +57,12 @@ serde_json = { version = "1", optional = true }
 # builds only ever hold a token, never verify one.
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 google-oauth = { version = "1.11.3", optional = true }
+# `google-desktop` and `apple-desktop`: the system browser, PKCE's verifier
+# and `state`, and the requests through fullstack's own client (reqwest 0.13,
+# as on mobile).
+webbrowser = { version = "1", optional = true }
+getrandom_v03 = { package = "getrandom", version = "0.3", optional = true }
+reqwest_v013 = { package = "reqwest", version = "0.13", default-features = false, features = ["form", "query"], optional = true }
 
 # Apple's identity token is checked, and its code exchanged, on the server only.
 # `aws_lc_rs` because SurrealDB already turns it on in the same graph, and
@@ -103,6 +109,14 @@ desktop = ["dep:dioxus-cookie", "dioxus-cookie/desktop"]
 # The Google button (`google::GoogleSignIn`) on every platform, and with
 # `server` the callback router (`google::google_router`).
 google = ["dep:dioxus", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:google-oauth", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]
+# The Google button in a desktop app (Dioxus Native, or the desktop web view,
+# where Google refuses an embedded page): it signs in in the system browser
+# with Google's desktop client and a loopback redirect. Enable it in the app's
+# desktop or native client feature, never the server's.
+google-desktop = ["google", "dep:webbrowser", "dep:getrandom_v03", "dep:sha2", "dep:url", "tokio/net", "tokio/io-util", "dep:reqwest_v013"]
+# The Apple button in a desktop app: Android's handoff in the system browser,
+# returning to a listener on 127.0.0.1. Client feature, like `google-desktop`.
+apple-desktop = ["apple", "dep:webbrowser", "dep:url", "tokio/net", "tokio/io-util", "dep:reqwest_v013"]
 # `g3_auth::RecordId`: SurrealDB's record id on the server, and a copy with
 # the same serde shape on web and mobile that keeps SurrealDB's `Value`
 # (regex, geometry) out of the client build. Enable it on the dependency.

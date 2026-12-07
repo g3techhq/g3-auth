@@ -48,8 +48,26 @@
 //! `GOOGLE_IOS_CLIENT_ID` at build time for the button and at run time for
 //! the server (or [`GoogleConfig::ios_client_id`]). App Store guideline 4.8
 //! asks for Sign in with Apple wherever Google is offered on iOS.
+//!
+//! # Desktop
+//!
+//! A desktop app has no page origin for Google's web button (Dioxus Native
+//! runs no script, and Google refuses an embedded web view), so with the
+//! `google-desktop` feature the button signs in in the system browser:
+//! Google's authorization code with PKCE for a **Desktop app** OAuth client,
+//! redirected to a listener on `127.0.0.1` and exchanged in the app for an
+//! ID token (RFC 8252). The token goes to the same callback with the same
+//! nonce. Set `GOOGLE_DESKTOP_CLIENT_ID` and `GOOGLE_DESKTOP_CLIENT_SECRET` at
+//! build time, and `GOOGLE_DESKTOP_CLIENT_ID` on the server (or
+//! [`GoogleConfig::desktop_client_id`]), which accepts tokens issued to it.
 
 mod component;
+
+#[cfg(all(
+    feature = "google-desktop",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+mod desktop;
 
 #[cfg(feature = "server")]
 mod server;
@@ -110,6 +128,29 @@ pub struct GoogleSignedIn {
 pub fn ios_client_id() -> Option<&'static str> {
     const BUILT_IN: Option<&str> = option_env!("GOOGLE_IOS_CLIENT_ID");
     BUILT_IN.filter(|id| !id.trim().is_empty())
+}
+
+/// The Google OAuth **desktop** client id and its secret, if configured: the
+/// client a desktop app on Dioxus Native signs in with, in the system browser
+/// (see [`GoogleSignIn`]). Compiled in from `GOOGLE_DESKTOP_CLIENT_ID` like
+/// [`client_id`]; the server reads the id from the environment and accepts
+/// tokens issued to it. Google gives a desktop client a secret it does not
+/// treat as confidential (it ships in every copy of the app; PKCE is what
+/// protects the exchange), compiled in from `GOOGLE_DESKTOP_CLIENT_SECRET`.
+pub fn desktop_client_id() -> Option<&'static str> {
+    const BUILT_IN: Option<&str> = option_env!("GOOGLE_DESKTOP_CLIENT_ID");
+    BUILT_IN.filter(|id| !id.trim().is_empty())
+}
+
+/// The desktop client's secret, compiled in from
+/// `GOOGLE_DESKTOP_CLIENT_SECRET` (see [`desktop_client_id`]).
+#[cfg(all(
+    feature = "google-desktop",
+    not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+))]
+fn desktop_client_secret() -> Option<&'static str> {
+    const BUILT_IN: Option<&str> = option_env!("GOOGLE_DESKTOP_CLIENT_SECRET");
+    BUILT_IN.filter(|secret| !secret.trim().is_empty())
 }
 
 /// The Google OAuth web client id, if one is configured. Compiled into the

@@ -121,8 +121,21 @@ const RENDER_SCRIPT: &str = r#"
 /// HTML, so they may render a different tree.
 const NATIVE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
+/// A desktop app signs in in the system browser, with Google's desktop client
+/// and a loopback redirect: Dioxus Native runs no script for Google's button,
+/// and Google refuses the desktop web view. Like the phones, a desktop app
+/// hydrates no server HTML.
+const DESKTOP: bool = cfg!(all(
+    feature = "google-desktop",
+    not(any(
+        target_arch = "wasm32",
+        target_os = "android",
+        target_os = "ios"
+    ))
+));
+
 /// Whether Google's own web button is drawn: not in an app's WebView.
-const WEB_BUTTON: bool = !cfg!(any(target_os = "android", target_os = "ios"));
+const WEB_BUTTON: bool = !NATIVE && !DESKTOP;
 
 /// Google's "G" in its own colors, which its branding requires on a sign-in
 /// button. The web button draws its own; the native and unconfigured buttons
@@ -143,13 +156,29 @@ fn google_logo() -> Element {
     }
 }
 
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    all(feature = "google-desktop", not(target_arch = "wasm32"))
+))]
+/// Fullstack's own client, created here if no server function has run yet:
+/// its cookie jar is where the session the callback starts is kept.
+fn request_client() -> &'static reqwest_v013::Client {
+    dioxus::fullstack::GLOBAL_REQUEST_CLIENT
+        .get_or_init(dioxus::fullstack::ClientRequest::new_reqwest_client)
+}
+
 /// Asks the server for the single-use nonce the ID token is to carry, as the
 /// web button does. `None` on any failure (an older server answering `204`, no
 /// `google_nonce` table, no network): the sign-in then goes ahead without a
 /// nonce, which the server accepts unless it requires one.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    all(feature = "google-desktop", not(target_arch = "wasm32"))
+))]
 async fn prepare_nonce() -> Option<String> {
-    let client = dioxus::fullstack::GLOBAL_REQUEST_CLIENT.get()?;
+    let client = request_client();
     let response = client
         .post(format!(
             "{}{}",
@@ -213,14 +242,16 @@ async fn native_credential(
 /// Posts the token to the callback the web button uses, which checks it and
 /// starts the session. Asking for JSON gets the destination back instead of a
 /// redirect to a whole page.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    all(feature = "google-desktop", not(target_arch = "wasm32"))
+))]
 async fn post_credential(
     credential: String,
     return_to: Option<String>,
 ) -> Result<GoogleSignedIn, String> {
-    let client = dioxus::fullstack::GLOBAL_REQUEST_CLIENT
-        .get()
-        .ok_or_else(|| "The Google sign-in client is unavailable.".to_string())?;
+    let client = request_client();
     let response = client
         .post(format!(
             "{}{}",
@@ -267,6 +298,13 @@ pub fn GoogleSignIn(
     /// ([`ios_client_id`](super::ios_client_id)). Unused elsewhere; the server
     /// must accept it too ([`GoogleConfig::ios_client_id`](super::GoogleConfig)).
     ios_client_id: Option<String>,
+    /// The **desktop** OAuth client id, which a desktop app signs in with in
+    /// the system browser (`google-desktop`). Defaults to
+    /// `GOOGLE_DESKTOP_CLIENT_ID` as it was at build time
+    /// ([`desktop_client_id`](super::desktop_client_id)). Unused elsewhere;
+    /// the server must accept it too
+    /// ([`GoogleConfig::desktop_client_id`](super::GoogleConfig)).
+    desktop_client_id: Option<String>,
     /// Called after a native sign-in with the path to show next. Defaults to
     /// navigating there. Never called on the web, where the browser follows
     /// the server's redirect instead.
@@ -291,6 +329,9 @@ pub fn GoogleSignIn(
     } else {
         client_id.clone()
     };
+    let desktop_client_id = desktop_client_id
+        .or_else(|| super::desktop_client_id().map(str::to_owned))
+        .filter(|id| !id.trim().is_empty());
     let label = label.unwrap_or_else(|| "Sign in with Google".to_string());
     let disabled = disabled.unwrap_or(false);
 
@@ -310,6 +351,8 @@ pub fn GoogleSignIn(
 
     let configured = if NATIVE {
         native_client_id.is_some()
+    } else if DESKTOP {
+        desktop_client_id.is_some()
     } else {
         client_id.is_some()
     };
@@ -345,9 +388,50 @@ pub fn GoogleSignIn(
             });
         }
 
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(all(
+            feature = "google-desktop",
+            not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+        ))]
+        {
+            let Some(client_id) = desktop_client_id.clone() else {
+                return;
+            };
+            pending.set(true);
+            error.set(None);
+            let return_to = return_to.clone();
+            spawn(async move {
+                let result = async {
+                    let nonce = prepare_nonce().await;
+                    let credential = super::desktop::sign_in(
+                        &client_id,
+                        super::desktop_client_secret(),
+                        nonce.as_deref(),
+                    )
+                    .await?;
+                    post_credential(credential, return_to).await
+                }
+                .await;
+                match result {
+                    Ok(signed_in) => match on_signed_in {
+                        Some(handler) => handler.call(signed_in),
+                        None => {
+                            navigator().push(signed_in.destination);
+                        }
+                    },
+                    Err(message) => error.set(Some(message)),
+                }
+                pending.set(false);
+            });
+        }
+
+        #[cfg(not(any(
+            target_os = "android",
+            target_os = "ios",
+            all(feature = "google-desktop", not(target_arch = "wasm32"))
+        )))]
         let _ = (
             &native_client_id,
+            &desktop_client_id,
             &on_signed_in,
             &mut error,
             &mut pending,
@@ -375,7 +459,7 @@ pub fn GoogleSignIn(
                 fill: ButtonFill::Outline,
                 color: Color::Neutral,
                 expand: ButtonExpand::Block,
-                disabled: !NATIVE || !configured || disabled || pending(),
+                disabled: !(NATIVE || DESKTOP) || !configured || disabled || pending(),
                 start: google_logo(),
                 onclick: on_click,
                 "{label}"
@@ -441,9 +525,7 @@ mod tests {
             "const NATIVE: bool = cfg!(any(target_os = \"android\", target_os = \"ios\"))"
         ));
         // Neither app WebView can use Google's web button.
-        assert!(source.contains(
-            "const WEB_BUTTON: bool = !cfg!(any(target_os = \"android\", target_os = \"ios\"))"
-        ));
+        assert!(source.contains("const WEB_BUTTON: bool = !NATIVE && !DESKTOP;"));
         assert!(source.contains("start_google_auth(client_id)"));
         // A nonce from the prepare request when the server issues one, and
         // the plain start (no nonce) when it does not.
@@ -464,11 +546,20 @@ mod tests {
         assert!(source.contains("let native_client_id = if cfg!(target_os = \"ios\") {"));
         assert!(source.contains(".or_else(|| super::ios_client_id().map(str::to_owned))"));
         // The nonce, the token and the callback are Android's.
-        assert!(source.contains(
-            "#[cfg(any(target_os = \"android\", target_os = \"ios\"))]\nasync fn prepare_nonce()"
-        ));
-        assert!(source.contains(
-            "#[cfg(any(target_os = \"android\", target_os = \"ios\"))]\nasync fn post_credential("
-        ));
+        let shared = "#[cfg(any(\n    target_os = \"android\",\n    target_os = \"ios\",\n    \
+                      all(feature = \"google-desktop\", not(target_arch = \"wasm32\"))\n))]\n";
+        assert!(source.contains(&format!("{shared}async fn prepare_nonce()")));
+        assert!(source.contains(&format!("{shared}async fn post_credential(")));
+    }
+
+    #[test]
+    fn a_desktop_app_signs_in_in_the_system_browser() {
+        let source = include_str!("component.rs").replace("\r\n", "\n");
+        // Its own client, the server's nonce, and the phones' callback.
+        assert!(source.contains(".or_else(|| super::desktop_client_id().map(str::to_owned))"));
+        assert!(source.contains("let credential = super::desktop::sign_in("));
+        assert!(source.contains("super::desktop_client_secret(),"));
+        // Not Google's web button, which needs a page origin and a script.
+        assert!(source.contains("const WEB_BUTTON: bool = !NATIVE && !DESKTOP;"));
     }
 }

@@ -9,6 +9,9 @@ DEFINE INDEX IF NOT EXISTS apple_challenge_state_idx ON apple_challenge FIELDS s
 -- Set for an attempt an app runs through Apple's web page (Android): the
 -- secret the app redeems the returned code with.
 DEFINE FIELD IF NOT EXISTS handoff_secret ON apple_challenge TYPE option<string>;
+-- A desktop app's handoff: its loopback listener, which the server's page
+-- redirects to instead of the App Link.
+DEFINE FIELD IF NOT EXISTS return_url ON apple_challenge TYPE option<string>;
 -- A finished Android sign-in waiting for the app: a one-time code, which the
 -- return link carries, and the secret only the app holds. Five minutes.
 DEFINE TABLE IF NOT EXISTS apple_handoff TYPE NORMAL SCHEMAFULL PERMISSIONS NONE;

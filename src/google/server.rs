@@ -124,6 +124,7 @@ struct ReturnTo {
 pub struct GoogleConfig {
     client_id: Option<String>,
     ios_client_id: Option<String>,
+    desktop_client_id: Option<String>,
     signed_in_path: String,
     new_account_path: String,
     require_nonce: bool,
@@ -138,6 +139,7 @@ impl GoogleConfig {
         Self {
             client_id: None,
             ios_client_id: None,
+            desktop_client_id: None,
             signed_in_path: signed_in_path.into(),
             new_account_path: new_account_path.into(),
             require_nonce: false,
@@ -173,6 +175,17 @@ impl GoogleConfig {
         self
     }
 
+    /// Also trust ID tokens issued to this **desktop** OAuth client, instead
+    /// of reading `GOOGLE_DESKTOP_CLIENT_ID`. A desktop app built on Dioxus
+    /// Native signs in in the system browser with a loopback redirect, which
+    /// only a desktop client allows, so its tokens name that client. Same
+    /// Google Cloud project as the web client, as for iOS.
+    #[must_use]
+    pub fn desktop_client_id(mut self, client_id: impl Into<String>) -> Self {
+        self.desktop_client_id = Some(client_id.into());
+        self
+    }
+
     fn resolved_client_id(&self) -> Option<String> {
         self.client_id
             .clone()
@@ -191,15 +204,30 @@ impl GoogleConfig {
             .filter(|id| !id.trim().is_empty())
     }
 
+    fn resolved_desktop_client_id(&self) -> Option<String> {
+        self.desktop_client_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| std::env::var("GOOGLE_DESKTOP_CLIENT_ID").ok())
+            .or_else(|| super::desktop_client_id().map(str::to_owned))
+            .filter(|id| !id.trim().is_empty())
+    }
+
     /// Every audience a token may name: the web client (which is required,
-    /// and is the one Android tokens carry) and the iOS client when there is
-    /// one.
+    /// and is the one Android tokens carry), and the iOS and desktop clients
+    /// when there are.
     fn audiences(&self) -> Option<Vec<String>> {
         let mut audiences = vec![self.resolved_client_id()?.trim().to_owned()];
-        if let Some(ios) = self.resolved_ios_client_id() {
-            let ios = ios.trim().to_owned();
-            if !audiences.contains(&ios) {
-                audiences.push(ios);
+        for other in [
+            self.resolved_ios_client_id(),
+            self.resolved_desktop_client_id(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let other = other.trim().to_owned();
+            if !audiences.contains(&other) {
+                audiences.push(other);
             }
         }
         Some(audiences)
@@ -644,6 +672,12 @@ mod tests {
             .client_id("web")
             .ios_client_id("web");
         assert_eq!(same.audiences().unwrap(), ["web"]);
+        // A desktop client is trusted beside them.
+        let desktop = GoogleConfig::new("/", "/")
+            .client_id("web")
+            .ios_client_id("ios")
+            .desktop_client_id("desktop");
+        assert_eq!(desktop.audiences().unwrap(), ["web", "ios", "desktop"]);
         // The web client stays required: it is what the web button and
         // Android sign in with.
         if std::env::var("GOOGLE_OAUTH_CLIENT_ID").is_err() && super::super::client_id().is_none() {

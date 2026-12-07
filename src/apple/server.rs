@@ -328,6 +328,21 @@ struct Challenge {
     redirect_uri: Option<String>,
     return_to: Option<String>,
     handoff_secret: Option<String>,
+    /// A desktop app's loopback return URL; `None` for the App Link.
+    #[serde(default)]
+    return_url: Option<String>,
+}
+
+/// A desktop app's listener, which the handoff returns to. `127.0.0.1` by
+/// number: `localhost` can resolve elsewhere.
+fn loopback_return_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/")
+}
+
+/// Whether a return link goes to a desktop app's listener, which the browser
+/// is redirected to rather than shown a button for.
+fn is_loopback(link: &str) -> bool {
+    link.starts_with("http://127.0.0.1:")
 }
 
 async fn prepare<U, C>(
@@ -343,7 +358,15 @@ where
         native,
         return_to,
         handoff,
+        loopback_port,
     } = body.map(|Json(body)| body).unwrap_or_default();
+    if loopback_port.is_some() && !handoff {
+        return (
+            StatusCode::BAD_REQUEST,
+            "A loopback port is only for a handed-off sign-in.",
+        )
+            .into_response();
+    }
     if native && handoff {
         return (
             StatusCode::BAD_REQUEST,
@@ -372,8 +395,12 @@ where
         };
         Some(redirect_uri)
     };
+    let loopback = loopback_port.map(loopback_return_url);
     let return_url = if handoff {
-        let Some(return_url) = inner.config.android_return_url() else {
+        let Some(return_url) = loopback
+            .clone()
+            .or_else(|| inner.config.android_return_url())
+        else {
             return (
                 StatusCode::NOT_FOUND,
                 "Sign in with Apple is not configured.",
@@ -391,6 +418,7 @@ where
             handoff,
             redirect_uri.clone(),
             return_to,
+            loopback,
         )
         .await?;
         // This request is same-site and carries the session; Apple's post
@@ -442,19 +470,21 @@ async fn issue<C: Connection>(
     handoff: bool,
     redirect_uri: Option<String>,
     return_to: Option<String>,
+    return_url: Option<String>,
 ) -> surrealdb::Result<Option<Issued>> {
     db.query(
         "DELETE apple_challenge WHERE expires_at < time::now(); \
          CREATE apple_challenge SET state = rand::string(40), nonce = rand::string(40), \
          native = $native, redirect_uri = $redirect_uri, return_to = $return_to, \
          handoff_secret = IF $handoff THEN rand::string(40) ELSE NONE END, \
-         expires_at = time::now() + 10m \
+         return_url = $return_url, expires_at = time::now() + 10m \
          RETURN state, nonce, handoff_secret;",
     )
     .bind(("native", native))
     .bind(("handoff", handoff))
     .bind(("redirect_uri", redirect_uri))
     .bind(("return_to", return_to))
+    .bind(("return_url", return_url))
     .await?
     .take::<Option<Issued>>(1)
 }
@@ -852,6 +882,15 @@ where
     match sign_in(&inner, &context, form).await {
         Ok(Outcome::Session(signed_in)) if wants_json => Json(signed_in).into_response(),
         Ok(Outcome::Session(signed_in)) => Redirect::to(&signed_in.destination).into_response(),
+        // A desktop app's listener: nothing to tap, the browser goes there.
+        Ok(Outcome::HandOff(link)) if is_loopback(&link) => (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::REFERRER_POLICY, "no-referrer"),
+            ],
+            Redirect::to(&link),
+        )
+            .into_response(),
         Ok(Outcome::HandOff(link)) => handoff_page(&link),
         Err(message) => {
             // The reason can name a token; keep it in the log, not the page.
@@ -973,9 +1012,10 @@ where
     // An app's sign-in through the browser: the browser gets no session, the
     // app collects it with the code and its secret.
     if let Some(secret) = challenge.handoff_secret.as_deref() {
-        let return_url = inner
-            .config
-            .android_return_url()
+        let return_url = challenge
+            .return_url
+            .clone()
+            .or_else(|| inner.config.android_return_url())
             .ok_or("No return link is configured for Sign in with Apple.")?;
         let code = hand_off(&context.db, secret, &account.user_id, &signed_in)
             .await
@@ -1025,6 +1065,7 @@ mod tests {
             false,
             Some("https://a.example/cb".into()),
             Some("/games".into()),
+            None,
         )
         .await
         .unwrap()
@@ -1050,14 +1091,20 @@ mod tests {
     #[tokio::test]
     async fn an_expired_challenge_is_refused_and_swept() {
         let db = database().await;
-        let issued = issue(&db, true, false, None, None).await.unwrap().unwrap();
+        let issued = issue(&db, true, false, None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
         db.query("UPDATE apple_challenge SET expires_at = time::now() - 1s")
             .await
             .unwrap()
             .check()
             .unwrap();
         assert!(consume(&db, &issued.state).await.unwrap().is_none());
-        issue(&db, false, false, None, None).await.unwrap().unwrap();
+        issue(&db, false, false, None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
         let left: Vec<serde_json::Value> = db
             .query("SELECT * FROM apple_challenge")
             .await
@@ -1167,20 +1214,34 @@ mod tests {
     #[tokio::test]
     async fn only_a_handoff_challenge_has_a_secret_and_a_start() {
         let db = database().await;
-        let web = issue(&db, false, false, Some("https://a.example/cb".into()), None)
-            .await
-            .unwrap()
-            .unwrap();
+        let web = issue(
+            &db,
+            false,
+            false,
+            Some("https://a.example/cb".into()),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(web.handoff_secret, None);
         assert!(
             started(&db, &web.state).await.unwrap().is_none(),
             "the start path never sets the cookie for a web sign-in"
         );
 
-        let app = issue(&db, false, true, Some("https://a.example/cb".into()), None)
-            .await
-            .unwrap()
-            .unwrap();
+        let app = issue(
+            &db,
+            false,
+            true,
+            Some("https://a.example/cb".into()),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let secret = app.handoff_secret.clone().expect("a handoff secret");
         assert_eq!(secret.len(), 40);
         assert_ne!(secret, app.state);
@@ -1193,6 +1254,40 @@ mod tests {
         let taken = consume(&db, &app.state).await.unwrap().expect("consumed");
         assert_eq!(taken.handoff_secret.as_deref(), Some(secret.as_str()));
         assert!(started(&db, &app.state).await.unwrap().is_none());
+        assert_eq!(
+            taken.return_url, None,
+            "an Android handoff returns to the App Link"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_desktop_handoff_keeps_its_loopback_return() {
+        let db = database().await;
+        let desktop = issue(
+            &db,
+            false,
+            true,
+            Some("https://a.example/cb".into()),
+            None,
+            Some(loopback_return_url(49152)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let taken = consume(&db, &desktop.state)
+            .await
+            .unwrap()
+            .expect("consumed");
+        assert_eq!(taken.return_url.as_deref(), Some("http://127.0.0.1:49152/"));
+        let link = return_link(taken.return_url.as_deref().unwrap(), "Ab12");
+        assert_eq!(link, "http://127.0.0.1:49152/?g3_apple_handoff=Ab12");
+        assert!(is_loopback(&link));
+        assert_eq!(super::super::handoff_code(&link), Some("Ab12"));
+        // The App Link is shown as a page, never redirected to.
+        assert!(!is_loopback(
+            "https://app.example.com/open?g3_apple_handoff=Ab12"
+        ));
+        assert!(!is_loopback("http://127.0.0.1.evil.example/"));
     }
 
     #[tokio::test]

@@ -152,6 +152,15 @@ app): `GOOGLE_IOS_CLIENT_ID` at build time for the button (or its
 client. Without it the iOS button stays disabled. Offer Sign in with Apple
 beside it (App Store guideline 4.8).
 
+A desktop app (Dioxus Native, or the desktop web view, where Google refuses an
+embedded page) signs in in the system browser with the `google-desktop`
+feature on its client build: a **Desktop app** OAuth client, PKCE, and a
+one-request listener on `127.0.0.1` that Google redirects to (RFC 8252). Set
+`GOOGLE_DESKTOP_CLIENT_ID` and `GOOGLE_DESKTOP_CLIENT_SECRET` at build time
+(Google does not treat a desktop client's secret as confidential; PKCE
+protects the exchange) and `GOOGLE_DESKTOP_CLIENT_ID` on the server (or
+`GoogleConfig::desktop_client_id`).
+
 The callback checks Google's `g_csrf_token` (cookie against form field) for you,
 so a page cannot sign a visitor in with a token of its own.
 
@@ -173,7 +182,7 @@ g3-auth = { version = "0.2", features = ["google", "apple"] }
 ```
 
 ```rust
-AppleSignIn {}  // Apple's redirect on the web, the system sheet on iOS, a Custom Tab on Android
+AppleSignIn {}  // Apple's redirect on the web, the system sheet on iOS, a Custom Tab on Android, the system browser on desktop
 ```
 
 ```rust
@@ -219,6 +228,13 @@ links to the App Link `<APP_ORIGIN>/open?g3_apple_handoff=<code>`
 code, with a secret it kept from the start, for the session at
 `APPLE_HANDOFF_PATH`. The app must claim `/open` as a verified App Link. See
 [docs/native-sign-in.md](docs/native-sign-in.md) for the design.
+
+A desktop app does the same in the system browser with the `apple-desktop`
+feature on its client build. Apple takes only HTTPS return URLs, so Apple
+still returns to the server; the server then redirects the browser to the
+app's listener on `127.0.0.1` (the port it named in `ApplePrepare::loopback_port`)
+instead of showing the App Link's page. Nothing new at Apple; reload
+`APPLE_SCHEMA` (`apple_challenge.return_url`).
 
 ### Keeping a guest's account
 

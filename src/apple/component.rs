@@ -9,7 +9,14 @@ use super::AppleSignedIn;
 /// straight to the callback and the browser follows the server's redirect, so
 /// nothing here sees it. Unused in the apps: iOS has the native sheet and
 /// Android the Custom Tab.
-#[cfg(any(not(any(target_os = "ios", target_os = "android")), test))]
+#[cfg(any(
+    not(any(
+        target_os = "ios",
+        target_os = "android",
+        all(feature = "apple-desktop", not(target_arch = "wasm32"))
+    )),
+    test
+))]
 const WEB_SCRIPT: &str = r#"
 (async () => {
     const response = await fetch("/api/v1/apple_signin_prepare", {
@@ -45,7 +52,11 @@ const WEB_SCRIPT: &str = r#"
 
 /// The script with the visitor's `return_to` (JSON-encoded, so it is a string
 /// literal and nothing else) in place.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(any(
+    target_os = "ios",
+    target_os = "android",
+    all(feature = "apple-desktop", not(target_arch = "wasm32"))
+)))]
 fn web_script(return_to: Option<&str>) -> String {
     WEB_SCRIPT.replace("__RETURN_TO__", &serde_json::json!(return_to).to_string())
 }
@@ -83,6 +94,7 @@ async fn native_sign_in(
             native: true,
             return_to,
             handoff: false,
+            loopback_port: None,
         })
         .send()
         .await
@@ -150,6 +162,7 @@ async fn browser_sign_in(
             native: false,
             return_to,
             handoff: true,
+            loopback_port: None,
         })
         .send()
         .await
@@ -215,6 +228,9 @@ async fn browser_sign_in(
 /// - **Android:** Apple's web sign-in in a Custom Tab; the server's page sends
 ///   the app back with its App Link (`<origin>/open`, which the app must claim
 ///   and Android verify), then as on iOS.
+/// - **Desktop** (`apple-desktop`): Android's flow in the system browser,
+///   returning to a listener on `127.0.0.1` instead of an App Link, then as
+///   on iOS.
 /// - **No Services ID configured**, or a platform with no flow: a disabled
 ///   button, so the screen keeps its shape.
 ///
@@ -273,7 +289,32 @@ pub fn AppleSignIn(
             });
         }
 
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        #[cfg(all(
+            feature = "apple-desktop",
+            not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))
+        ))]
+        {
+            pending.set(true);
+            let return_to = return_to.clone();
+            spawn(async move {
+                match super::desktop::sign_in(return_to).await {
+                    Ok(signed_in) => match on_signed_in {
+                        Some(handler) => handler.call(signed_in),
+                        None => {
+                            navigator().push(signed_in.destination);
+                        }
+                    },
+                    Err(message) => error.set(Some(message)),
+                }
+                pending.set(false);
+            });
+        }
+
+        #[cfg(not(any(
+            target_os = "ios",
+            target_os = "android",
+            all(feature = "apple-desktop", not(target_arch = "wasm32"))
+        )))]
         {
             let _ = (&on_signed_in, &mut pending);
             let _ = document::eval(&web_script(return_to.as_deref()));
@@ -307,7 +348,11 @@ mod tests {
         assert!(super::WEB_SCRIPT.contains(super::super::APPLE_PREPARE_PATH));
     }
 
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "android",
+        all(feature = "apple-desktop", not(target_arch = "wasm32"))
+    )))]
     #[test]
     fn return_to_reaches_the_script_as_a_json_string_and_nothing_else() {
         let script = super::web_script(Some(r#"/g"; alert(1); "#));
@@ -333,7 +378,19 @@ mod tests {
         assert!(source.contains("secret: handoff.secret,"));
         // Never Apple's web script in the app's WebView.
         assert!(source.contains(
-            "#[cfg(not(any(target_os = \"ios\", target_os = \"android\")))]\nfn web_script"
+            "#[cfg(not(any(\n    target_os = \"ios\",\n    target_os = \"android\",\n    \
+             all(feature = \"apple-desktop\", not(target_arch = \"wasm32\"))\n)))]\nfn web_script"
         ));
+    }
+
+    #[test]
+    fn a_desktop_app_signs_in_through_the_system_browser() {
+        let source = include_str!("component.rs").replace("\r\n", "\n");
+        // Android's handoff, returning to the app's listener; never the web
+        // script, which needs a page.
+        assert!(source.contains("match super::desktop::sign_in(return_to).await {"));
+        let desktop = include_str!("desktop.rs").replace("\r\n", "\n");
+        assert!(desktop.contains("handoff: true,\n            loopback_port: Some(port),"));
+        assert!(desktop.contains("secret: handoff.secret,"));
     }
 }

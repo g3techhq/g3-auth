@@ -65,100 +65,95 @@ fn apple_logo() -> Element {
     }
 }
 
+/// Asks the server for a challenge: the iOS sheet's, or with `handoff` the
+/// Android browser flow's.
+#[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
+async fn prepare(request: super::ApplePrepare) -> Result<super::AppleChallenge, String> {
+    let request = serde_json::to_value(&request).map_err(|error| error.to_string())?;
+    let answer = crate::app_signin::server_post(
+        super::APPLE_PREPARE_PATH.to_string(),
+        Vec::new(),
+        crate::app_signin::Body::Json(request),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if !(200..300).contains(&answer.status) {
+        return Err(format!(
+            "Sign in with Apple is not available ({}).",
+            answer.status
+        ));
+    }
+    serde_json::from_str(&answer.body).map_err(|error| error.to_string())
+}
+
+/// Posts what the phone returned to `path`, which checks it and starts the
+/// session, answering where the server would have sent the browser.
+#[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
+async fn finish(path: &str, form: Vec<(String, String)>) -> Result<AppleSignedIn, String> {
+    let answer = crate::app_signin::server_post(
+        path.to_string(),
+        Vec::new(),
+        crate::app_signin::Body::Form(form),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if !(200..300).contains(&answer.status) {
+        return Err("Sign in with Apple could not be completed.".to_string());
+    }
+    serde_json::from_str(&answer.body).map_err(|error| error.to_string())
+}
+
 /// The client for the iOS sheet: ask the server for a challenge, show the
 /// sheet, post what it returns.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_arch = "wasm32"))]
 async fn native_sign_in(
     plugins: &mut g3_native_plugins::NativePlugins,
     return_to: Option<String>,
 ) -> Result<AppleSignedIn, String> {
-    let client = dioxus::fullstack::GLOBAL_REQUEST_CLIENT
-        .get()
-        .ok_or_else(|| "The Apple sign-in client is unavailable.".to_string())?;
-    let base = dioxus::fullstack::get_server_url();
-
-    let challenge: super::AppleChallenge = client
-        .post(format!("{base}{}", super::APPLE_PREPARE_PATH))
-        .json(&super::ApplePrepare {
-            native: true,
-            return_to,
-            handoff: false,
-        })
-        .send()
-        .await
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .json()
-        .await
-        .map_err(|error| error.to_string())?;
+    let challenge = prepare(super::ApplePrepare {
+        native: true,
+        return_to,
+        handoff: false,
+    })
+    .await?;
 
     plugins
         .auth
         .write()
         .start_apple_auth(&challenge.state, &challenge.nonce)?;
-    let start = std::time::Instant::now();
-    let credential = loop {
-        // Sleep first: g3-native-plugins 0.4 marks the attempt as awaiting
-        // only once the main queue opens the sheet, which need not have
-        // happened yet. Asking before that reads "idle" and reports a
-        // cancellation while the sheet is still opening.
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        if start.elapsed() >= std::time::Duration::from_secs(120) {
-            return Err("Sign in with Apple timed out.".to_string());
-        }
-        if !plugins.auth.write().is_auth_awaiting() {
-            break plugins
-                .auth
-                .write()
-                .poll_auth_result()?
-                .ok_or_else(|| "Sign in with Apple was cancelled.".to_string())?;
-        }
-    };
+    // g3-native-plugins marks the attempt as awaiting only once the main
+    // queue opens the sheet, which need not have happened yet, so the wait
+    // sleeps before it asks.
+    let credential = crate::app_signin::await_credential(
+        plugins,
+        120,
+        "Sign in with Apple timed out.",
+        "Sign in with Apple was cancelled.",
+    )
+    .await?;
 
-    let response = client
-        .post(format!("{base}{}", super::APPLE_CALLBACK_PATH))
-        .header("accept", "application/json")
-        .form(&[("credential", credential)])
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
-    if !response.status().is_success() {
-        return Err("Sign in with Apple could not be completed.".to_string());
-    }
-    let body = response.text().await.map_err(|error| error.to_string())?;
-    serde_json::from_str(&body).map_err(|error| error.to_string())
+    finish(
+        super::APPLE_CALLBACK_PATH,
+        vec![("credential".to_string(), credential)],
+    )
+    .await
 }
 
 /// The client for Android, which has no Apple account to ask: ask the server
 /// for a handoff challenge, sign in on Apple's page in a Custom Tab, and
 /// collect the session with the code the return link brings and the secret
 /// that never left the app. See the [module](super) docs.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_arch = "wasm32"))]
 async fn browser_sign_in(
     plugins: &mut g3_native_plugins::NativePlugins,
     return_to: Option<String>,
 ) -> Result<AppleSignedIn, String> {
-    let client = dioxus::fullstack::GLOBAL_REQUEST_CLIENT
-        .get()
-        .ok_or_else(|| "The Apple sign-in client is unavailable.".to_string())?;
-    let base = dioxus::fullstack::get_server_url();
-
-    let challenge: super::AppleChallenge = client
-        .post(format!("{base}{}", super::APPLE_PREPARE_PATH))
-        .json(&super::ApplePrepare {
-            native: false,
-            return_to,
-            handoff: true,
-        })
-        .send()
-        .await
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .json()
-        .await
-        .map_err(|error| error.to_string())?;
+    let challenge = prepare(super::ApplePrepare {
+        native: false,
+        return_to,
+        handoff: true,
+    })
+    .await?;
     // A server from before the handoff answers a web challenge instead.
     let handoff = challenge
         .handoff
@@ -168,40 +163,30 @@ async fn browser_sign_in(
         .auth
         .write()
         .start_apple_auth_in_browser(&handoff.start_url, &handoff.return_url)?;
-    let start = std::time::Instant::now();
-    let link = loop {
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        // The challenge lasts ten minutes.
-        if start.elapsed() >= std::time::Duration::from_secs(600) {
-            return Err("Sign in with Apple timed out.".to_string());
-        }
-        if !plugins.auth.write().is_auth_awaiting() {
-            break plugins
-                .auth
-                .write()
-                .poll_auth_result()?
-                .ok_or_else(|| "Sign in with Apple was cancelled.".to_string())?;
-        }
-    };
+    // The challenge lasts ten minutes.
+    let link = crate::app_signin::await_credential(
+        plugins,
+        600,
+        "Sign in with Apple timed out.",
+        "Sign in with Apple was cancelled.",
+    )
+    .await?;
     let code = super::handoff_code(&link)
         .ok_or_else(|| "Sign in with Apple returned no sign-in.".to_string())?
         .to_owned();
 
-    let response = client
-        .post(format!("{base}{}", super::APPLE_HANDOFF_PATH))
-        .header("accept", "application/json")
-        .form(&super::AppleHandoffRedeem {
-            code,
-            secret: handoff.secret,
-        })
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
-    if !response.status().is_success() {
-        return Err("Sign in with Apple could not be completed.".to_string());
-    }
-    let body = response.text().await.map_err(|error| error.to_string())?;
-    serde_json::from_str(&body).map_err(|error| error.to_string())
+    let redeem = super::AppleHandoffRedeem {
+        code,
+        secret: handoff.secret,
+    };
+    finish(
+        super::APPLE_HANDOFF_PATH,
+        vec![
+            ("code".to_string(), redeem.code),
+            ("secret".to_string(), redeem.secret),
+        ],
+    )
+    .await
 }
 
 /// "Sign in with Apple", on the web, iOS and Android. Put it where the button
@@ -243,23 +228,31 @@ pub fn AppleSignIn(
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
 
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    let plugins = use_context::<g3_native_plugins::NativePlugins>();
+    // A hosted page has the plugins too (its host runs them); a browser may not.
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
+    let plugins = use_hook(try_consume_context::<g3_native_plugins::NativePlugins>);
+    let phone = crate::app_signin::phone();
 
     let configured = services_id.is_some() || super::services_id().is_some();
     let on_click = move |_| {
         error.set(None);
 
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        {
+        // The phone's own flow, native or hosted: the iOS sheet, or Apple's
+        // page in a Custom Tab on Android.
+        #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
+        if let (Some(phone), Some(mut plugins)) = (phone, plugins) {
             pending.set(true);
-            let mut plugins = plugins;
             let return_to = return_to.clone();
             spawn(async move {
-                #[cfg(target_os = "ios")]
-                let result = native_sign_in(&mut plugins, return_to).await;
-                #[cfg(target_os = "android")]
-                let result = browser_sign_in(&mut plugins, return_to).await;
+                use crate::app_signin::Phone;
+                let result = match phone {
+                    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+                    Phone::Ios => native_sign_in(&mut plugins, return_to).await,
+                    #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+                    Phone::Android => browser_sign_in(&mut plugins, return_to).await,
+                    #[allow(unreachable_patterns, reason = "A phone has only its own flow.")]
+                    _ => Err("Sign in with Apple is not available here.".to_string()),
+                };
                 match result {
                     Ok(signed_in) => match on_signed_in {
                         Some(handler) => handler.call(signed_in),
@@ -271,11 +264,12 @@ pub fn AppleSignIn(
                 }
                 pending.set(false);
             });
+            return;
         }
 
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
-            let _ = (&on_signed_in, &mut pending);
+            let _ = (&on_signed_in, &mut pending, &phone);
             let _ = document::eval(&web_script(return_to.as_deref()));
         }
     };
@@ -320,9 +314,7 @@ mod tests {
     fn android_signs_in_through_the_browser_and_collects_the_handoff() {
         let source = include_str!("component.rs").replace("\r\n", "\n");
         // A handoff challenge, the Custom Tab, then the code and the secret.
-        assert!(
-            source.contains("native: false,\n            return_to,\n            handoff: true,")
-        );
+        assert!(source.contains("native: false,\n        return_to,\n        handoff: true,"));
         assert!(
             source.contains(
                 ".start_apple_auth_in_browser(&handoff.start_url, &handoff.return_url)?;"

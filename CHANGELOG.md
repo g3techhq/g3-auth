@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Sign-in in a hosted app.** In a hosted page (the Dioxus fork's hosted
+  mode: the web build in the app's WebView, beside its native host),
+  `GoogleSignIn` and `AppleSignIn` run the phone's own flows through the host
+  instead of the web ones, which Google refuses in a WebView. The phone is
+  the host's (`dioxus::hosted::platform()`), and the requests to the server
+  are made by the host, so the session lands in its cookie jar, which the page
+  then uses. Native builds behave as before.
+
 - **Sign in with Google on iOS.** `GoogleSignIn` opens Google's sign-in in the
   system's authentication browser (`ASWebAuthenticationSession`, through
   g3-native-plugins) with the app's **iOS** OAuth client, and posts the ID

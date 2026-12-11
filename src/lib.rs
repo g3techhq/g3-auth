@@ -114,6 +114,9 @@
 #[cfg(feature = "apple")]
 pub mod apple;
 
+#[cfg(any(feature = "apple", feature = "google"))]
+mod app_signin;
+
 pub mod credentials;
 
 #[cfg(feature = "server")]

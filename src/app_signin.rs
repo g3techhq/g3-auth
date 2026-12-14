@@ -101,25 +101,30 @@ pub(crate) async fn server_post(
     Ok(Answer { status, body })
 }
 
-/// Waits for the phone's sign-in to finish, polling every quarter second, up
-/// to `timeout_secs`. The attempt counts as started only once the plugin says
-/// it is waiting, which the system sheet (and a host) can take a moment to.
+/// Waits for the phone's sign-in (one of `g3_native_plugins::Auth`'s
+/// `sign_in_with_…` requests) to finish, for up to `timeout_secs`. A sign-in
+/// that ends without a credential was `cancelled`.
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
 pub(crate) async fn await_credential(
-    plugins: &mut g3_native_plugins::NativePlugins,
+    sign_in: impl std::future::Future<Output = Result<Option<String>, String>>,
     timeout_secs: u64,
     timed_out: &str,
     cancelled: &str,
 ) -> Result<String, String> {
-    for _ in 0..timeout_secs * 4 {
-        dioxus::timers::sleep(std::time::Duration::from_millis(250)).await;
-        if !plugins.auth.write().is_auth_awaiting() {
-            return plugins
-                .auth
-                .write()
-                .poll_auth_result()?
-                .ok_or_else(|| cancelled.to_string());
+    use std::task::Poll;
+
+    let mut sign_in = std::pin::pin!(sign_in);
+    let mut deadline = std::pin::pin!(dioxus::timers::sleep(std::time::Duration::from_secs(
+        timeout_secs
+    )));
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(answer) = sign_in.as_mut().poll(context) {
+            return Poll::Ready(answer?.ok_or_else(|| cancelled.to_string()));
         }
-    }
-    Err(timed_out.to_string())
+        if deadline.as_mut().poll(context).is_ready() {
+            return Poll::Ready(Err(timed_out.to_string()));
+        }
+        Poll::Pending
+    })
+    .await
 }

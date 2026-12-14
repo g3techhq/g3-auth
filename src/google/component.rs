@@ -170,32 +170,30 @@ async fn prepare_nonce() -> Option<String> {
         .filter(|nonce| !nonce.is_empty())
 }
 
-/// Asks the system for a Google ID token and waits for the answer, the same
-/// start-and-poll the native plugin documents. With a `nonce`, Google signs it
+/// Asks the system for a Google ID token and waits for the answer. With a
+/// `nonce`, Google signs it
 /// into the token, so the server can refuse a replay. `client_id` is the web
 /// client on Android and the iOS client on iOS.
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
 async fn native_credential(
-    plugins: &mut g3_native_plugins::NativePlugins,
+    auth: g3_native_plugins::Auth,
     client_id: &str,
     nonce: Option<&str>,
 ) -> Result<String, String> {
-    match nonce {
-        Some(nonce) => plugins
-            .auth
-            .write()
-            .start_google_auth_with_nonce(client_id, nonce)?,
-        None => plugins.auth.write().start_google_auth(client_id)?,
-    }
-
     // Longer on iOS, where the user may type a password and a code in the
     // browser; the server's nonce lasts an hour. No token when the user backs
     // out, or when the client id is not registered for this app (an Android
     // client for this package and signing key, or an iOS client); the plugin
     // cannot tell them apart.
     let ios = crate::app_signin::phone() == Some(crate::app_signin::Phone::Ios);
+    let sign_in = async {
+        match nonce {
+            Some(nonce) => auth.sign_in_with_google_nonce(client_id, nonce).await,
+            None => auth.sign_in_with_google(client_id).await,
+        }
+    };
     crate::app_signin::await_credential(
-        plugins,
+        sign_in,
         if ios { 600 } else { 120 },
         "Google sign-in timed out.",
         "Google sign-in was cancelled, or this app is not registered with Google.",
@@ -314,13 +312,13 @@ pub fn GoogleSignIn(
             };
             pending.set(true);
             error.set(None);
-            let mut plugins = plugins;
+            // Copied out, so nothing is borrowed across the sign-in.
+            let auth = plugins.auth;
             let return_to = return_to.clone();
             spawn(async move {
                 let result = async {
                     let nonce = prepare_nonce().await;
-                    let credential =
-                        native_credential(&mut plugins, &client_id, nonce.as_deref()).await?;
+                    let credential = native_credential(auth, &client_id, nonce.as_deref()).await?;
                     post_credential(credential, return_to).await
                 }
                 .await;
@@ -433,10 +431,10 @@ mod tests {
         assert!(source.contains("fn native() -> bool {\n    crate::app_signin::phone().is_some()"));
         // Neither app WebView can use Google's web button.
         assert!(source.contains("fn web_button() -> bool {\n    !native()"));
-        assert!(source.contains("start_google_auth(client_id)"));
+        assert!(source.contains("auth.sign_in_with_google(client_id)"));
         // A nonce from the prepare request when the server issues one, and
         // the plain start (no nonce) when it does not.
-        assert!(source.contains("start_google_auth_with_nonce(client_id, nonce)"));
+        assert!(source.contains("auth.sign_in_with_google_nonce(client_id, nonce)"));
         assert!(source.contains("let nonce = prepare_nonce().await;"));
         assert!(source.contains("if answer.status != 200 {\n        return None;"));
         assert!(source.contains("super::GOOGLE_CALLBACK_PATH"));

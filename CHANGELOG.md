@@ -37,6 +37,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The phone sign-in flows await g3-native-plugins' `Auth::sign_in_with_…`
+  requests instead of polling the plugin every quarter second; the time
+  limits (two minutes, ten for Apple's browser flow and Google on iOS) are
+  unchanged.
+
 - `ApplePrepare` and `AppleChallenge` have a new field each (`handoff`), so
   code building them with a struct literal must add it (`handoff: false`,
   `handoff: None`). Their JSON is unchanged for existing clients.

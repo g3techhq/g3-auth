@@ -107,7 +107,7 @@ async fn finish(path: &str, form: Vec<(String, String)>) -> Result<AppleSignedIn
 /// sheet, post what it returns.
 #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
 async fn native_sign_in(
-    plugins: &mut g3_native_plugins::NativePlugins,
+    auth: g3_native_plugins::Auth,
     return_to: Option<String>,
 ) -> Result<AppleSignedIn, String> {
     let challenge = prepare(super::ApplePrepare {
@@ -117,15 +117,8 @@ async fn native_sign_in(
     })
     .await?;
 
-    plugins
-        .auth
-        .write()
-        .start_apple_auth(&challenge.state, &challenge.nonce)?;
-    // g3-native-plugins marks the attempt as awaiting only once the main
-    // queue opens the sheet, which need not have happened yet, so the wait
-    // sleeps before it asks.
     let credential = crate::app_signin::await_credential(
-        plugins,
+        auth.sign_in_with_apple(&challenge.state, &challenge.nonce),
         120,
         "Sign in with Apple timed out.",
         "Sign in with Apple was cancelled.",
@@ -145,7 +138,7 @@ async fn native_sign_in(
 /// that never left the app. See the [module](super) docs.
 #[cfg(any(target_os = "android", target_arch = "wasm32"))]
 async fn browser_sign_in(
-    plugins: &mut g3_native_plugins::NativePlugins,
+    auth: g3_native_plugins::Auth,
     return_to: Option<String>,
 ) -> Result<AppleSignedIn, String> {
     let challenge = prepare(super::ApplePrepare {
@@ -159,13 +152,9 @@ async fn browser_sign_in(
         .handoff
         .ok_or_else(|| "This server cannot sign in with Apple on Android yet.".to_string())?;
 
-    plugins
-        .auth
-        .write()
-        .start_apple_auth_in_browser(&handoff.start_url, &handoff.return_url)?;
     // The challenge lasts ten minutes.
     let link = crate::app_signin::await_credential(
-        plugins,
+        auth.sign_in_with_apple_in_browser(&handoff.start_url, &handoff.return_url),
         600,
         "Sign in with Apple timed out.",
         "Sign in with Apple was cancelled.",
@@ -240,16 +229,18 @@ pub fn AppleSignIn(
         // The phone's own flow, native or hosted: the iOS sheet, or Apple's
         // page in a Custom Tab on Android.
         #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
-        if let (Some(phone), Some(mut plugins)) = (phone, plugins) {
+        if let (Some(phone), Some(plugins)) = (phone, plugins) {
+            // Copied out, so nothing is borrowed across the sign-in.
+            let auth = plugins.auth;
             pending.set(true);
             let return_to = return_to.clone();
             spawn(async move {
                 use crate::app_signin::Phone;
                 let result = match phone {
                     #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
-                    Phone::Ios => native_sign_in(&mut plugins, return_to).await,
+                    Phone::Ios => native_sign_in(auth, return_to).await,
                     #[cfg(any(target_os = "android", target_arch = "wasm32"))]
-                    Phone::Android => browser_sign_in(&mut plugins, return_to).await,
+                    Phone::Android => browser_sign_in(auth, return_to).await,
                     #[allow(unreachable_patterns, reason = "A phone has only its own flow.")]
                     _ => Err("Sign in with Apple is not available here.".to_string()),
                 };
@@ -315,11 +306,9 @@ mod tests {
         let source = include_str!("component.rs").replace("\r\n", "\n");
         // A handoff challenge, the Custom Tab, then the code and the secret.
         assert!(source.contains("native: false,\n        return_to,\n        handoff: true,"));
-        assert!(
-            source.contains(
-                ".start_apple_auth_in_browser(&handoff.start_url, &handoff.return_url)?;"
-            )
-        );
+        assert!(source.contains(
+            "auth.sign_in_with_apple_in_browser(&handoff.start_url, &handoff.return_url),"
+        ));
         assert!(source.contains("super::handoff_code(&link)"));
         assert!(source.contains("super::APPLE_HANDOFF_PATH"));
         assert!(source.contains("secret: handoff.secret,"));

@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 /// The phones with an app sign-in flow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(target_os = "android", target_os = "ios", feature = "hosted")),
+    not(feature = "hosted"),
     allow(
         dead_code,
-        reason = "Only a phone, or a hosted page asking its host, finds one."
+        reason = "Without hosted mode a build finds only its own phone, or none."
     )
 )]
 pub(crate) enum Phone {

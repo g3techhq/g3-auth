@@ -255,6 +255,10 @@ pub fn AppleSignIn(
                 }
                 pending.set(false);
             });
+            #[cfg_attr(
+                any(target_os = "ios", target_os = "android"),
+                allow(clippy::needless_return, reason = "On wasm the web flow follows.")
+            )]
             return;
         }
 

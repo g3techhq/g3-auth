@@ -70,8 +70,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   localhost. Debug builds keep the fallback; the native flow needs no origin.
 - **Requires Dioxus `=0.8.0-alpha.4`** (was 0.7.9), and g3-native-plugins 0.5
   with `google` or `apple`.
-- `mobile` and `desktop` use dioxus-cookie `=0.3.0-alpha.1`, a fork on the
-  same Dioxus (crates.io 0.2 requires Dioxus 0.7).
+- `mobile` and `desktop` keep the session cookie with g3-auth's own jar,
+  adapted from dioxus-cookie (whose crates.io 0.2 requires Dioxus 0.7), so
+  apps no longer patch in a dioxus-cookie fork. It reads and writes the same
+  keyring entry and vault file, so a signed-in app stays signed in.
 - On Android and iOS, `google` and `apple` turn on reqwest 0.13's `form` and
   `query` features: the fork's server-function client is reqwest 0.13, where
   they are opt-in, and the native buttons post through it.

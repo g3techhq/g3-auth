@@ -17,7 +17,6 @@ behind it.
 | Piece | Version | Reference |
 | --- | --- | --- |
 | Dioxus (fullstack) | `=0.8.0-alpha.4`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus) of upstream `main` | the fork's `G3-PATCHES.md`; upstream source under `packages/` |
-| dioxus-cookie | `=0.3.0-alpha.1`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus-cookie) | its README |
 | axum + axum_session / axum_session_auth | 0.8 / 0.20 | the crate docs |
 | SurrealDB | =4.0.1 | `src/sessions.surql` |
 | Rust | edition 2024 | `rust-toolchain.toml` |
@@ -41,6 +40,7 @@ src/credentials.rs    Email and password rules and their messages (no feature, n
 src/csrf.rs            Double-submit check for callbacks a provider posts from its own page
 src/rate_limit.rs      RateLimits: per-session and per-address limits on named endpoints
 src/record_id.rs       RecordId: SurrealDB's on the server, a wire-identical light copy on clients
+src/native_jar/         The session cookie kept between launches on phones and desktops (from dioxus-cookie)
 src/user.rs             AuthUser, SessionUser, the extractor
 src/db_tests.rs         Store and user-loading tests on in-memory SurrealDB
 macros/src/lib.rs       #[public] and #[derive(PublicRoutes)]

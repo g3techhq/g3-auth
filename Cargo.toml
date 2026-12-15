@@ -44,11 +44,15 @@ resend-rs = { version = "0.36.1", default-features = false, features = ["rustls-
 tokio = { version = "1.42.0", default-features = false, features = ["time"], optional = true }
 tracing = { version = "0.1", optional = true }
 
-# native: the session cookie on a phone or desktop app. Their HTTP client
-# keeps cookies in memory, so without this a relaunch signs everyone out.
-# 0.2 on crates.io requires Dioxus 0.7; this is our fork's prerelease on the
-# Dioxus fork (see `[patch.crates-io]`).
-dioxus-cookie = { version = "=0.3.0-alpha.1", default-features = false, optional = true }
+# mobile and desktop: the session cookie on a phone or desktop app
+# (`native_jar`). Their HTTP client keeps cookies in memory, so without this a
+# relaunch signs everyone out. The jar is saved to the platform's keyring.
+cookie_store = { version = "0.22.0", features = ["serde_json"], optional = true }
+keyring = { version = "3", features = ["apple-native", "linux-native", "windows-native"], optional = true }
+# mobile: the encrypted file a debug build falls back to without a keyring.
+aes-gcm = { version = "0.10", optional = true }
+dirs = { version = "6", optional = true }
+rand = { version = "0.9", optional = true }
 
 # google: the "Sign in with Google" button and the callback behind it.
 dioxus = { version = "=0.8.0-alpha.4", default-features = false, features = ["fullstack", "router"], optional = true }
@@ -86,9 +90,15 @@ getrandom_v03 = { package = "getrandom", version = "0.3", features = ["wasm_js"]
 # runs them.
 [target.'cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))'.dependencies]
 g3-native-plugins = { version = "0.5", default-features = false, features = ["auth"], optional = true }
+# mobile: the session file's key (`native_jar`); the server's copy is above.
+sha2 = { version = "0.10", optional = true }
 
-# The app flows post through fullstack's own client, which is reqwest 0.13 on
-# the Dioxus fork; natively, since a hosted page asks its host to (see
+# mobile: `keyring`'s store on Android, the Keystore.
+[target.'cfg(target_os = "android")'.dependencies]
+android-keyring = { version = "0.2", optional = true }
+
+# The app flows post through fullstack's own client, which is reqwest 0.13;
+# natively, since a hosted page asks its host to (see
 # `app_signin`). 0.13 made `form` and `query` opt-in, and fullstack turns on
 # neither; this only adds them to that same client.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -113,9 +123,11 @@ email = ["server", "dep:lettre", "dep:resend-rs", "dep:tokio", "dep:tracing"]
 # Enable in the app's `mobile` feature. Keychain on iOS and Keystore on
 # Android; `mobile-sim` adds an encrypted-file fallback for simulators and
 # emulators without one (compiled out of release builds).
-mobile = ["dep:dioxus-cookie", "dioxus-cookie/mobile-sim"]
+mobile = ["native-jar", "dep:aes-gcm", "dep:dirs", "dep:rand", "dep:sha2", "dep:android-keyring"]
 # Enable in the app's `desktop` feature: the OS keyring.
-desktop = ["dep:dioxus-cookie", "dioxus-cookie/desktop"]
+desktop = ["native-jar"]
+# What `mobile` and `desktop` share; not for apps.
+native-jar = ["dep:dioxus", "dep:cookie_store", "dep:keyring", "dep:serde", "dep:serde_json"]
 # The Google button (`google::GoogleSignIn`) on every platform, and with
 # `server` the callback router (`google::google_router`).
 google = ["dep:dioxus", "dep:dioxus-timers", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:google-oauth", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]
@@ -181,7 +193,6 @@ dioxus-core = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
 dioxus-vdom = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
 # Replaces dioxus-sdk-time; part of the Dioxus repo since 0.8.0-alpha.4.
 dioxus-timers = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
-dioxus-cookie = { git = "https://github.com/Gateway3B/dioxus-cookie", branch = "main" }
 # g3 crates: their `main`, ahead of crates.io.
 g3-native-plugins = { git = "https://github.com/g3techhq/g3-native-plugins", branch = "main" }
 g3-ui = { git = "https://github.com/g3techhq/g3-ui", branch = "main" }

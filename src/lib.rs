@@ -131,6 +131,9 @@ pub mod google;
 #[cfg(feature = "server")]
 mod guard;
 
+#[cfg(feature = "native-jar")]
+mod native_jar;
+
 #[cfg(feature = "server")]
 mod public;
 
@@ -225,7 +228,7 @@ pub use g3_auth_macros::public;
 /// `g3-auth/desktop`.
 pub fn init() {
     #[cfg(any(feature = "mobile", feature = "desktop"))]
-    dioxus_cookie::init();
+    native_jar::init();
 }
 
 /// Forgets the session a phone or desktop app keeps between launches: the
@@ -264,7 +267,7 @@ pub fn forget_native_session() -> Result<(), String> {
 pub fn forget_native_cookies(names: &[&str]) -> Result<(), String> {
     #[cfg(any(feature = "mobile", feature = "desktop"))]
     for name in names {
-        dioxus_cookie::clear(name).map_err(|error| error.message)?;
+        native_jar::clear(name)?;
     }
     #[cfg(not(any(feature = "mobile", feature = "desktop")))]
     let _ = names;

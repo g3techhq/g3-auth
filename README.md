@@ -11,28 +11,25 @@ a guard that denies by default.
 
 ## Setup
 
-`main` builds against a [fork of Dioxus `main`](https://github.com/Gateway3B/dioxus)
-(`0.8.0-alpha.3`) and is not published until Dioxus 0.8.0 is; 0.2.0 on
-crates.io is built for Dioxus 0.7.9. Until then, take it from git and use
-the same fork:
+0.3 builds against Dioxus `=0.8.0-alpha.4`; 0.2 is for Dioxus 0.7.9.
 
 ```toml
 [dependencies]
-dioxus = { version = "=0.8.0-alpha.3", features = ["fullstack", "router"] }
-g3-auth = "0.2"
+dioxus = { version = "=0.8.0-alpha.4", features = ["fullstack", "router"] }
+g3-auth = "0.3"
 
 [features]
 server = ["dioxus/server", "g3-auth/server"]
+```
 
-[patch.crates-io]
-dioxus = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
-g3-auth = { git = "https://github.com/g3techhq/g3-auth", branch = "main" }
-# With `mobile` or `desktop`:
-dioxus-cookie = { git = "https://github.com/Gateway3B/dioxus-cookie", branch = "main" }
-# With `google` or `apple`, the buttons' crates the same way: g3-ui and
-# g3-native-plugins from github.com/g3techhq, and dioxus-timers, dioxus-core
-# and dioxus-vdom (asked for by dioxus-icons) from the Gateway3B Dioxus fork. This crate's
-# Cargo.toml has the full list.
+Sign-in from a hosted page needs hosted mode, which only the
+[Gateway3B fork](https://github.com/Gateway3B/dioxus) of Dioxus has. With the
+fork, turn on `hosted` beside it:
+
+```toml
+[features]
+hosted-page = ["dioxus/hosted-page", "g3-auth/hosted"]
+hosted-host = ["dioxus/hosted", "g3-auth/hosted"]
 ```
 
 Only `server` pulls in the server side (axum, axum_session, SurrealDB).
@@ -103,7 +100,7 @@ server's side of a deletion.
 ### Sign in with Google
 
 ```toml
-g3-auth = { version = "0.2", features = ["google"] }
+g3-auth = { version = "0.3", features = ["google"] }
 
 [features]
 server = ["dioxus/server", "g3-auth/server"]
@@ -169,7 +166,7 @@ client in use sends one. Rate-limit
 ### Sign in with Apple
 
 ```toml
-g3-auth = { version = "0.2", features = ["google", "apple"] }
+g3-auth = { version = "0.3", features = ["google", "apple"] }
 ```
 
 ```rust
@@ -271,7 +268,7 @@ number and UUID keys. It implements `SurrealValue` and `ToSql`, so
 
 ```toml
 [dependencies]
-g3-auth = { version = "0.2", features = ["record-id"] }
+g3-auth = { version = "0.3", features = ["record-id"] }
 ```
 
 ```rust

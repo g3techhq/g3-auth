@@ -48,7 +48,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! g3-auth = "0.2"
+//! g3-auth = "0.3"
 //!
 //! [features]
 //! server = ["dioxus/server", "g3-auth/server"]

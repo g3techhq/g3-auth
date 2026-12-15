@@ -16,7 +16,7 @@ behind it.
 
 | Piece | Version | Reference |
 | --- | --- | --- |
-| Dioxus (fullstack) | `=0.8.0-alpha.3`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus) of upstream `main` | the fork's `G3-PATCHES.md`; upstream source under `packages/` |
+| Dioxus (fullstack) | `=0.8.0-alpha.4`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus) of upstream `main` | the fork's `G3-PATCHES.md`; upstream source under `packages/` |
 | dioxus-cookie | `=0.3.0-alpha.1`, the [Gateway3B fork](https://github.com/Gateway3B/dioxus-cookie) | its README |
 | axum + axum_session / axum_session_auth | 0.8 / 0.20 | the crate docs |
 | SurrealDB | =4.0.1 | `src/sessions.surql` |
@@ -95,7 +95,7 @@ If you could not do one of these, say which and why.
 
 ### Compatibility
 
-- Pin `dioxus*` to `=0.8.0-alpha.3`, from the fork via `[patch.crates-io]`
+- Pin `dioxus*` to `=0.8.0-alpha.4`, from the fork via `[patch.crates-io]`
   (the fork, its ecosystem forks and the g3 crates name their git remotes
   there). Local builds override those with the sibling checkouts through
   `Projects/.cargo/config.toml`, so never commit `Cargo.lock` while it is in
@@ -110,9 +110,8 @@ If you could not do one of these, say which and why.
 
 ### Releases
 
-- Nothing is published to crates.io until Dioxus 0.8.0 is: a release that
-  only builds with a `[patch]` is broken for everyone else. Apps patch `main`
-  in by git meanwhile; 0.2.0 on crates.io is built for Dioxus 0.7.
+- A release must build with upstream Dioxus from crates.io and no `[patch]`:
+  one that only builds with a `[patch]` is broken for everyone else.
 - Releases publish from `publish-crates.yml` (crates.io trusted publishing).
   Do not run `cargo publish` by hand, and do not release without the
   maintainer's go-ahead.

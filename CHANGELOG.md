@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Fixed
+
+- `google` and `apple` build with upstream Dioxus: they turned on
+  `dioxus/timers`, which only the Gateway3B fork has, and now depend on
+  `dioxus-timers` directly.
+
 ### Added
 
 - **Sign-in in a hosted app.** In a hosted page (the Dioxus fork's hosted
@@ -14,7 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of the web ones, which Google refuses in a WebView. The phone is
   the host's (`dioxus::hosted::platform()`), and the requests to the server
   are made by the host, so the session lands in its cookie jar, which the page
-  then uses. Native builds behave as before.
+  then uses. Native builds behave as before. Turn on the new `hosted` feature
+  in the app's `hosted-page` and `hosted-host` features; it needs the fork.
 
 - **Sign in with Google on iOS.** `GoogleSignIn` opens Google's sign-in in the
   system's authentication browser (`ASWebAuthenticationSession`, through
@@ -59,9 +68,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   variable, when it is missing or not an `http(s)` URL. It used to fall back
   to `http://localhost:8080`, sending every web Sign in with Apple to
   localhost. Debug builds keep the fallback; the native flow needs no origin.
-- **Requires Dioxus `=0.8.0-alpha.3`** from the Gateway3B fork of Dioxus
-  `main` (was 0.7.9), through `[patch.crates-io]`. Nothing is published until
-  Dioxus 0.8.0 is.
+- **Requires Dioxus `=0.8.0-alpha.4`** (was 0.7.9), and g3-native-plugins 0.5
+  with `google` or `apple`.
 - `mobile` and `desktop` use dioxus-cookie `=0.3.0-alpha.1`, a fork on the
   same Dioxus (crates.io 0.2 requires Dioxus 0.7).
 - On Android and iOS, `google` and `apple` turn on reqwest 0.13's `form` and

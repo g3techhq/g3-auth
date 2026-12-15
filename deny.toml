@@ -38,9 +38,30 @@ exceptions = [
     { crate = "surrealdb-strand", allow = ["BUSL-1.1"] },
     { crate = "surrealdb-types", allow = ["BUSL-1.1"] },
     { crate = "surrealdb-types-derive", allow = ["BUSL-1.1"] },
+    # The rest of SurrealDB, for the in-memory engine the tests run.
+    { crate = "surrealdb-catalog", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-cnf", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-common", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-datastore", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-engine-api", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-engine-local", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-expr", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-iam", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-idx", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-keyspace-macro", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-kvs", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-kvs-any", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-kvs-mem", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-observe", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-parse-common", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-parser-next", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-rpc", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-runtime", allow = ["BUSL-1.1"] },
+    { crate = "surrealdb-stored-derive", allow = ["BUSL-1.1"] },
     { crate = "ext-sort", allow = ["Unlicense"] },
     # The Mozilla CA certificate dataset.
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [licenses.private]

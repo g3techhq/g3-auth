@@ -126,6 +126,12 @@ email = ["server", "dep:lettre", "dep:resend-rs", "dep:tokio", "dep:tracing"]
 mobile = ["native-jar", "dep:aes-gcm", "dep:dirs", "dep:rand", "dep:sha2", "dep:android-keyring"]
 # Enable in the app's `desktop` feature: the OS keyring.
 desktop = ["native-jar"]
+# With `desktop`: on macOS, the session in a file of the app's own
+# (`~/Library/Application Support/<app>/g3-auth-session.json`, owner-only)
+# instead of the Keychain, which asks for the user's password after every
+# update of an app with no Apple Team ID (signed ad hoc or self-signed).
+# Windows and Linux keep the keyring. See `native_jar::session_file`.
+session-file = ["desktop", "dep:dirs"]
 # What `mobile` and `desktop` share; not for apps.
 native-jar = ["dep:dioxus", "dep:cookie_store", "dep:keyring", "dep:serde", "dep:serde_json"]
 # The Google button (`google::GoogleSignIn`) on every platform, and with

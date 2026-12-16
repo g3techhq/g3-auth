@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`session-file`**: on a macOS desktop app, the session in a file of the
+  app's own (`~/Library/Application Support/<app>/g3-auth-session.json`,
+  owner-only) instead of the Keychain. Without an Apple Team ID the Keychain
+  tells an app's builds apart by their hash, so after every update macOS asked
+  for the user's password before the app could read its session, at launch,
+  before the window opened. The first launch carries over a session the
+  Keychain holds. Windows and Linux keep the keyring.
+
 ## [0.3.0] - 2026-12-14
 
 ### Fixed

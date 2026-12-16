@@ -6,7 +6,9 @@
 //! secure storage: the Keychain on iOS and macOS, the Keystore on Android, and
 //! the OS keyring on Windows and Linux. With `mobile`, a debug build falls back
 //! to an encrypted file where that storage is unavailable (the iOS Simulator,
-//! an emulator without a Keystore): see [`vault_file`].
+//! an emulator without a Keystore): see [`vault_file`]. With `session-file`, a
+//! macOS desktop app keeps it in a file of its own instead of the Keychain:
+//! see [`session_file`].
 //!
 //! Adapted from the native store of
 //! [dioxus-cookie](https://github.com/rapporian/dioxus-cookie), whose license
@@ -24,6 +26,10 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "mobile")]
 mod vault_file;
+
+/// The macOS desktop session in a file (`session-file`).
+#[cfg(all(feature = "session-file", target_os = "macos", not(feature = "mobile")))]
+mod session_file;
 
 /// dioxus-cookie's keyring entry.
 const SERVICE: &str = "com.dioxus-cookie.vault";
@@ -54,14 +60,39 @@ static JAR: OnceLock<Arc<Jar>> = OnceLock::new();
 impl Jar {
     #[cfg(not(feature = "mobile"))]
     fn load() -> Arc<Self> {
-        let vault = keyring::Entry::new(SERVICE, KEY)
-            .ok()
-            .and_then(|entry| entry.get_password().ok())
+        let vault = Self::saved()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
         Arc::new(Self {
             vault: RwLock::new(vault),
         })
+    }
+
+    /// The saved vault's JSON, from the keyring.
+    #[cfg(all(
+        not(feature = "mobile"),
+        not(all(feature = "session-file", target_os = "macos"))
+    ))]
+    fn saved() -> Option<String> {
+        keyring_json()
+    }
+
+    /// The saved vault's JSON, from the session file. The first launch
+    /// without one takes the Keychain's (which may ask the user once), and
+    /// writes the file whatever it found, so the Keychain is not asked again.
+    #[cfg(all(feature = "session-file", target_os = "macos", not(feature = "mobile")))]
+    fn saved() -> Option<String> {
+        if let Some(json) = session_file::read() {
+            return Some(json);
+        }
+        let carried = keyring_json();
+        let json = carried
+            .clone()
+            .unwrap_or_else(|| serde_json::to_string(&Vault::default()).unwrap_or_default());
+        if let Err(error) = session_file::write(&json) {
+            eprintln!("g3-auth: could not write the session file: {error}");
+        }
+        carried
     }
 
     #[cfg(feature = "mobile")]
@@ -120,23 +151,33 @@ impl Jar {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Saves the vault to the keyring, or the file.
+    /// Saves the vault to the session file (`session-file` on macOS), or else
+    /// the keyring.
     fn save(&self) -> Result<(), String> {
         let json = serde_json::to_string(&*self.vault()).map_err(|error| error.to_string())?;
+        #[cfg(all(feature = "session-file", target_os = "macos", not(feature = "mobile")))]
+        let saved = session_file::write(&json);
+        #[cfg(not(all(feature = "session-file", target_os = "macos", not(feature = "mobile"))))]
+        let saved = self.save_to_keyring(&json);
+        saved
+    }
 
+    /// Saves the vault to the keyring, or on a phone without one, the file.
+    #[cfg(not(all(feature = "session-file", target_os = "macos", not(feature = "mobile"))))]
+    fn save_to_keyring(&self, json: &str) -> Result<(), String> {
         #[cfg(feature = "mobile")]
         if *self
             .in_file
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
-            return vault_file::write(&json, VAULT_FILE)
+            return vault_file::write(json, VAULT_FILE)
                 .then_some(())
                 .ok_or_else(|| "The session file could not be written.".to_string());
         }
 
         let saved = keyring::Entry::new(SERVICE, KEY)
-            .and_then(|entry| entry.set_password(&json))
+            .and_then(|entry| entry.set_password(json))
             .map_err(|error| error.to_string());
         #[cfg(feature = "mobile")]
         if saved.is_err() {
@@ -144,7 +185,7 @@ impl Jar {
                 .in_file
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            if vault_file::write(&json, VAULT_FILE) {
+            if vault_file::write(json, VAULT_FILE) {
                 return Ok(());
             }
         }
@@ -271,6 +312,14 @@ fn keyring_unavailable(error: &str) -> bool {
     ]
     .iter()
     .any(|sign| error.contains(sign))
+}
+
+/// The vault's JSON as the keyring holds it, if it holds one.
+#[cfg(not(feature = "mobile"))]
+fn keyring_json() -> Option<String> {
+    keyring::Entry::new(SERVICE, KEY)
+        .ok()
+        .and_then(|entry| entry.get_password().ok())
 }
 
 /// The name in a `Set-Cookie` header.

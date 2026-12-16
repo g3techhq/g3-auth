@@ -88,9 +88,17 @@ fn main() {
 }
 ```
 
+A macOS desktop app with no Apple Team ID (signed ad hoc or with a
+self-signed certificate) is a new app to the Keychain after every update, and
+macOS asks for the user's password before it reads the session again. Add
+`session-file` with `desktop` to keep the session in
+`~/Library/Application Support/<app>/g3-auth-session.json` instead, readable
+by the user alone but not encrypted. Its first launch carries over a session
+the Keychain holds. Windows and Linux keep the keyring either way.
+
 When an account is deleted, call `g3_auth::forget_native_session()` once the
 server has answered: it removes the session cookie `init` persisted in the
-Keychain or Keystore, so the next launch starts signed out even if the server's
+Keychain, Keystore or session file, so the next launch starts signed out even if the server's
 reply did not clear it. It does nothing on the web. Data the app stored itself
 through g3-native-plugins is the app's to clear with
 `g3_native_plugins::clear_storage()`; g3-auth does not call it, because on the

@@ -11,12 +11,12 @@ a guard that denies by default.
 
 ## Setup
 
-0.3 builds against Dioxus `=0.8.0-alpha.4`; 0.2 is for Dioxus 0.7.9.
+0.3 and later build against Dioxus `=0.8.0-alpha.4`; 0.2 is for Dioxus 0.7.9.
 
 ```toml
 [dependencies]
 dioxus = { version = "=0.8.0-alpha.4", features = ["fullstack", "router"] }
-g3-auth = "0.3"
+g3-auth = "0.4"
 
 [features]
 server = ["dioxus/server", "g3-auth/server"]
@@ -100,7 +100,7 @@ server's side of a deletion.
 ### Sign in with Google
 
 ```toml
-g3-auth = { version = "0.3", features = ["google"] }
+g3-auth = { version = "0.4", features = ["google"] }
 
 [features]
 server = ["dioxus/server", "g3-auth/server"]
@@ -166,7 +166,7 @@ client in use sends one. Rate-limit
 ### Sign in with Apple
 
 ```toml
-g3-auth = { version = "0.3", features = ["google", "apple"] }
+g3-auth = { version = "0.4", features = ["google", "apple"] }
 ```
 
 ```rust
@@ -268,7 +268,7 @@ number and UUID keys. It implements `SurrealValue` and `ToSql`, so
 
 ```toml
 [dependencies]
-g3-auth = { version = "0.3", features = ["record-id"] }
+g3-auth = { version = "0.4", features = ["record-id"] }
 ```
 
 ```rust

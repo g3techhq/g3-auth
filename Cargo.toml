@@ -1,6 +1,6 @@
 [package]
 name = "g3-auth"
-version = "0.3.0"
+version = "0.4.0"
 
 edition = "2024"
 rust-version = "1.95"
@@ -89,7 +89,7 @@ getrandom_v03 = { package = "getrandom", version = "0.3", features = ["wasm_js"]
 # The phones' sign-in flows, native or from a hosted page (wasm), whose host
 # runs them.
 [target.'cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))'.dependencies]
-g3-native-plugins = { version = "0.5", default-features = false, features = ["auth"], optional = true }
+g3-native-plugins = { version = "0.7", default-features = false, features = ["auth"], optional = true }
 # mobile: the session file's key (`native_jar`); the server's copy is above.
 sha2 = { version = "0.10", optional = true }
 

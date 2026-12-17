@@ -217,9 +217,6 @@ pub fn AppleSignIn(
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
 
-    // A hosted page has the plugins too (its host runs them); a browser may not.
-    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
-    let plugins = use_hook(try_consume_context::<g3_native_plugins::NativePlugins>);
     let phone = crate::app_signin::phone();
 
     let configured = services_id.is_some() || super::services_id().is_some();
@@ -229,9 +226,9 @@ pub fn AppleSignIn(
         // The phone's own flow, native or hosted: the iOS sheet, or Apple's
         // page in a Custom Tab on Android.
         #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
-        if let (Some(phone), Some(plugins)) = (phone, plugins) {
-            // Copied out, so nothing is borrowed across the sign-in.
-            let auth = plugins.auth;
+        if let Some(phone) = phone {
+            // A hosted page's handle asks its host to run the flow.
+            let auth = g3_native_plugins::Auth::new();
             pending.set(true);
             let return_to = return_to.clone();
             spawn(async move {

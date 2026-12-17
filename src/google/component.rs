@@ -283,10 +283,6 @@ pub fn GoogleSignIn(
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
 
-    // A hosted page has the plugins too (its host runs them); a browser may not.
-    #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-    let plugins = use_hook(try_consume_context::<g3_native_plugins::NativePlugins>);
-
     // Runs after render, on the client only, so the server and the first
     // client render agree on the markup.
     use_effect(move || {
@@ -305,15 +301,13 @@ pub fn GoogleSignIn(
     let on_click = move |_| {
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
         {
-            let (Some(client_id), Some(plugins), true) =
-                (native_client_id.clone(), plugins, native)
-            else {
+            let (Some(client_id), true) = (native_client_id.clone(), native) else {
                 return;
             };
             pending.set(true);
             error.set(None);
-            // Copied out, so nothing is borrowed across the sign-in.
-            let auth = plugins.auth;
+            // A hosted page's handle asks its host to run the flow.
+            let auth = g3_native_plugins::Auth::new();
             let return_to = return_to.clone();
             spawn(async move {
                 let result = async {

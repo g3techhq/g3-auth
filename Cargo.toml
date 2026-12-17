@@ -207,6 +207,11 @@ dioxus-timers = { git = "https://github.com/Gateway3B/dioxus", branch = "main" }
 g3-native-plugins = { git = "https://github.com/g3techhq/g3-native-plugins", branch = "main" }
 g3-ui = { git = "https://github.com/g3techhq/g3-ui", branch = "main" }
 
+[lints.rust]
+# `inventory` 0.3.26's `submit!` (the #[public] registry) names
+# `target_os = "qnx"`, which current rustc does not list yet.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }
+
 [lints.clippy]
 cloned_instead_of_copied = "warn"
 allow_attributes_without_reason = "warn"

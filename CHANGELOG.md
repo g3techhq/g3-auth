@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   has no `NativePlugins` context: they make the `Auth` handle themselves, so
   an app needs no provider for them. An app on g3-auth 0.4 must use
   g3-native-plugins 0.7 too, or it builds two copies of the plugins.
+- **Breaking:** the buttons use g3-ui 0.8, which is on g3-route-transitions
+  0.7; an app on g3-auth 0.4 uses g3-ui 0.8.
 
 ## [0.3.0] - 2026-12-14
 

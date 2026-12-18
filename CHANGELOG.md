@@ -4,6 +4,16 @@ All notable changes to `g3-auth` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Becomes 0.5.0.
+
+### Changed
+
+- **Breaking:** the sign-in buttons use g3-ui 0.9. Apps change their
+  requirements to `g3-auth = "0.5"` and `g3-ui = "0.9"` together, or they build
+  two copies of g3-ui.
+
 ## [0.4.0] - 2026-12-17
 
 ### Changed

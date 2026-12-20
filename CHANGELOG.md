@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
+### Added
+
+- Every query this crate runs (sessions, the signed-in user, sign-in hand-offs,
+  email tokens) is named in the app's traces as a `db auth.<module>.<function>`
+  span, the shape g3-telemetry's `.traced` gives an app's own queries, so
+  SurrealDB's spans for them nest under a name instead of straight under the
+  request. Nothing changes for an app that exports no traces.
+
 ## [0.5.0] - 2026-12-18
 
 ### Changed

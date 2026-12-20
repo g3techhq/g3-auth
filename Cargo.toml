@@ -1,6 +1,6 @@
 [package]
 name = "g3-auth"
-version = "0.5.0"
+version = "0.5.1"
 
 edition = "2024"
 rust-version = "1.95"
@@ -150,6 +150,8 @@ server = [
     "dep:surrealdb",
     "dep:surrealdb-types",
     "dep:serde_json",
+    # Names this crate's queries in the app's traces (src/traced.rs).
+    "dep:tracing",
 ]
 
 [dev-dependencies]

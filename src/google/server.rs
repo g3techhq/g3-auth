@@ -17,7 +17,7 @@ use surrealdb_types::SurrealValue;
 use super::{
     GOOGLE_CALLBACK_PATH, GOOGLE_PREPARE_PATH, GoogleCallback, GooglePrepared, GoogleSignedIn,
 };
-use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in};
+use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in, traced::Traced};
 
 // The callback is how a signed-out visitor becomes signed in, so the guard
 // has to let it through. Registered here, beside the route, so that mounting
@@ -344,6 +344,7 @@ async fn issue_nonce<C: Connection>(db: &Surreal<C>) -> surrealdb::Result<Option
          CREATE google_nonce SET nonce = rand::string(40), expires_at = time::now() + 1h \
          RETURN VALUE nonce;",
     )
+    .traced("auth.google.issue_nonce")
     .await?
     .take::<Option<String>>(1)
 }
@@ -360,6 +361,7 @@ async fn consume_nonce<C: Connection>(db: &Surreal<C>, nonce: &str) -> surrealdb
             "DELETE google_nonce WHERE nonce = $nonce AND expires_at > time::now() RETURN BEFORE",
         )
         .bind(("nonce", nonce.to_owned()))
+        .traced("auth.google.consume_nonce")
         .await?
         .take::<Vec<IssuedNonce>>(0)?
         .is_empty())

@@ -10,6 +10,7 @@ use surrealdb::{Connection, Surreal};
 use surrealdb_types::{RecordId, SurrealValue, ToSql};
 
 use super::SurrealSessionPool;
+use crate::traced::Traced;
 
 /// Describes where an app keeps its accounts, so [`SessionUser`] can load
 /// one. Implement it on a marker type:
@@ -133,6 +134,7 @@ where
                 name = U::NAME_FIELD,
             ))
             .bind(("record", RecordId::new(U::TABLE, userid)))
+            .traced("auth.user.load_user")
             .await?
             .take::<Option<LoadedUser>>(0)?
             .ok_or_else(|| anyhow::anyhow!("User not found"))?;

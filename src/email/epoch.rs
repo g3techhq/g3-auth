@@ -17,7 +17,7 @@ use axum::{
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::RecordId;
 
-use crate::{AuthSession, AuthUser, is_static_asset};
+use crate::{AuthSession, AuthUser, is_static_asset, traced::Traced};
 
 /// The epoch a session signed in under. Missing means 0, so sessions from
 /// before an app adopted this stay signed in until the first reset.
@@ -55,6 +55,7 @@ async fn current_epoch<U: AuthUser, C: Connection>(
 ) -> surrealdb::Result<Option<i64>> {
     db.query("RETURN IF record::exists($record) { $record.session_epoch ?? 0 } ELSE { NONE };")
         .bind(("record", RecordId::new(U::TABLE, user_key.to_owned())))
+        .traced("auth.epoch.current_epoch")
         .await?
         .check()?
         .take(0)

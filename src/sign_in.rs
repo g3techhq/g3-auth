@@ -19,7 +19,7 @@ use serde::Deserialize;
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::SurrealValue;
 
-use crate::{AuthSession, AuthUser, SessionUser};
+use crate::{AuthSession, AuthUser, SessionUser, traced::Traced};
 
 /// What a provider sign-in knows about the visitor besides the provider's
 /// identity.
@@ -92,6 +92,7 @@ pub(crate) async fn remember<U: AuthUser, C: Connection>(
     )
     .bind(("link_token", token))
     .bind(("user", session_user.id.clone()))
+    .traced("auth.sign_in.remember")
     .await?
     .take::<Option<String>>(1)
 }
@@ -105,6 +106,7 @@ pub(crate) async fn recall<C: Connection>(
     Ok(db
         .query("DELETE sign_in_link WHERE token = $link_token AND expires_at > time::now() RETURN BEFORE")
         .bind(("link_token", token.to_owned()))
+        .traced("auth.sign_in.recall")
         .await?
         .take::<Vec<Link>>(0)?
         .into_iter()

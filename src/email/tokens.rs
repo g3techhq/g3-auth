@@ -7,6 +7,8 @@
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::{RecordId, SurrealValue};
 
+use crate::traced::Traced;
+
 /// What a link does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -55,6 +57,7 @@ pub(crate) async fn issue<C: Connection>(
         )
         .bind(("owner", owner.clone()))
         .bind(("kind", kind.as_str()))
+        .traced("auth.tokens.issue")
         .await?
         .check()?;
     // BEGIN and COMMIT count as statements; the RETURN is just before COMMIT.
@@ -78,6 +81,7 @@ pub(crate) async fn is_live<C: Connection>(
         )
         .bind(("secret", token.to_owned()))
         .bind(("kind", kind.as_str()))
+        .traced("auth.tokens.is_live")
         .await?
         .check()?
         .take(0)?;
@@ -131,6 +135,7 @@ pub(crate) async fn redeem<C: Connection>(
         .bind(("secret", token.to_owned()))
         .bind(("kind", kind.as_str()))
         .bind(("password", new_password))
+        .traced("auth.tokens.redeem")
         .await?
         .check()?;
     // BEGIN and COMMIT count as statements; the RETURN is just before COMMIT.

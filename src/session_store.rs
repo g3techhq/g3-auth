@@ -6,6 +6,8 @@ use chrono::Utc;
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::{RecordId, SurrealValue, Table, ToSql, Value};
 
+use crate::traced::Traced;
+
 #[derive(SurrealValue)]
 struct StoredSession {
     sessionstore: String,
@@ -142,7 +144,7 @@ where
         let mut after = None::<RecordId>;
         loop {
             let mut response = self.connection.query("SELECT id, sessionid, sessionstore FROM $table WHERE account_indexed != true AND ($after = NONE OR id > $after) ORDER BY id LIMIT 128")
-                .bind(("table", Table::from(table_name))).bind(("after", after.clone())).await
+                .bind(("table", Table::from(table_name))).bind(("after", after.clone())).traced("auth.session.index_account_sessions.select").await
                 .and_then(|response| response.check())
                 .map_err(|_| DatabaseError::GenericSelectError("Could not read legacy account sessions".into()))?;
             let rows: Vec<LegacySession> = response.take(0).map_err(|_| {
@@ -153,7 +155,7 @@ where
                 let account = subject(&row.sessionstore, tracking)?;
                 self.connection.query("UPDATE $record SET session_account = $account, account_indexed = true WHERE sessionstore = $previous AND sessionid = $session_id")
                     .bind(("record", row.id.clone())).bind(("account", account)).bind(("previous", row.sessionstore)).bind(("session_id", row.sessionid))
-                    .await.and_then(|response| response.check())
+                    .traced("auth.session.index_account_sessions.update").await.and_then(|response| response.check())
                     .map_err(|_| DatabaseError::GenericInsertError("Could not index legacy account sessions".into()))?;
                 after = Some(row.id);
             }
@@ -165,6 +167,7 @@ where
             .connection
             .query("RETURN count(SELECT id FROM $table WHERE account_indexed != true);")
             .bind(("table", Table::from(table_name)))
+            .traced("auth.session.index_account_sessions.count")
             .await
             .and_then(|response| response.check())
             .map_err(|_| {
@@ -212,18 +215,19 @@ where
         // responses reintroduce this account's data while cleanup is retried.
         self.connection.query("BEGIN TRANSACTION; UPSERT $fence SET account = $account, retired = true, touched_at = time::now(); DELETE $table WHERE session_account = $account; COMMIT TRANSACTION;")
             .bind(("fence", fence(account))).bind(("account", account.clone())).bind(("table", Table::from(table_name)))
-            .await.and_then(|response| response.check())
+            .traced("auth.session.retire_account_sessions.retire").await.and_then(|response| response.check())
             .map_err(|_| DatabaseError::GenericDeleteError("Could not retire account sessions".into()))?;
         self.index_account_sessions(table_name).await?;
         self.connection.query("BEGIN TRANSACTION; UPDATE $fence SET touched_at = time::now(); DELETE $table WHERE session_account = $account; COMMIT TRANSACTION;")
             .bind(("fence", fence(account))).bind(("account", account.clone())).bind(("table", Table::from(table_name)))
-            .await.and_then(|response| response.check())
+            .traced("auth.session.retire_account_sessions.sweep").await.and_then(|response| response.check())
             .map_err(|_| DatabaseError::GenericDeleteError("Could not verify account session removal".into()))?;
         let mut response = self
             .connection
             .query("RETURN count(SELECT id FROM $table WHERE session_account = $account);")
             .bind(("account", account.clone()))
             .bind(("table", Table::from(table_name)))
+            .traced("auth.session.retire_account_sessions.count")
             .await
             .and_then(|response| response.check())
             .map_err(|_| {
@@ -241,6 +245,7 @@ where
             .connection
             .query("SELECT VALUE retired FROM ONLY $fence")
             .bind(("fence", fence(account)))
+            .traced("auth.session.retire_account_sessions.fence")
             .await
             .and_then(|response| response.check())
             .map_err(|_| {
@@ -296,6 +301,7 @@ where
             .connection
             .query("RETURN count(SELECT id FROM $table_name)")
             .bind(("table_name", Table::from(table_name)))
+            .traced("auth.session.count")
             .await
             .map_err(|error| DatabaseError::GenericSelectError(error.to_string()))?;
 
@@ -323,6 +329,7 @@ where
                     sessionexpires: expires.to_string(),
                     sessionid: id.to_string(),
                 })
+                .traced("auth.session.store.default")
                 .await
                 .map_err(|_| {
                     DatabaseError::GenericInsertError("Could not persist a session".into())
@@ -346,6 +353,7 @@ where
                 .bind(("session_id", id.to_string()))
                 .bind(("session_record", RecordId::new(table_name, id)))
                 .bind(("content", content))
+                .traced("auth.session.store.tracked")
                 .await
                 .and_then(|response| response.check())
                 .map_err(|_| {
@@ -358,6 +366,7 @@ where
                 .connection
                 .upsert((table_name, id))
                 .content(content)
+                .traced("auth.session.store.anonymous")
                 .await
                 .map_err(|_| {
                     DatabaseError::GenericInsertError("Could not persist a session".into())
@@ -385,6 +394,7 @@ where
             .bind(("table_name", Table::from(table_name)))
             .bind(("session_id", id.to_string()))
             .bind(("expires", Utc::now().timestamp()))
+            .traced("auth.session.load")
             .await
             .map_err(|error| DatabaseError::GenericSelectError(error.to_string()))?;
 
@@ -398,6 +408,7 @@ where
             .query("DELETE $table_name WHERE sessionid = $session_id")
             .bind(("table_name", Table::from(table_name)))
             .bind(("session_id", id.to_string()))
+            .traced("auth.session.delete_one_by_id")
             .await
             .map_err(|error| DatabaseError::GenericDeleteError(error.to_string()))?;
 
@@ -422,6 +433,7 @@ where
             .bind(("table_name", Table::from(table_name)))
             .bind(("session_id", id.to_string()))
             .bind(("expires", Utc::now().timestamp()))
+            .traced("auth.session.exists")
             .await
             .map_err(|error| DatabaseError::GenericSelectError(error.to_string()))?;
 
@@ -445,6 +457,7 @@ where
             )
             .bind(("table_name", Table::from(table_name)))
             .bind(("expires", Utc::now().timestamp()))
+            .traced("auth.session.delete_by_expiry")
             .await
             .map_err(|error| DatabaseError::GenericDeleteError(error.to_string()))?;
 
@@ -457,6 +470,7 @@ where
         self.connection
             .query("DELETE $table_name")
             .bind(("table_name", Table::from(table_name)))
+            .traced("auth.session.delete_all")
             .await
             .map_err(|error| DatabaseError::GenericDeleteError(error.to_string()))?;
 
@@ -476,6 +490,7 @@ where
             )
             .bind(("table_name", Table::from(table_name)))
             .bind(("expires", Utc::now().timestamp()))
+            .traced("auth.session.get_ids")
             .await
             .map_err(|error| DatabaseError::GenericSelectError(error.to_string()))?;
 

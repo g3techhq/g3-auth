@@ -84,6 +84,7 @@ use crate::{
         EMAIL_NOT_VERIFIED, INVALID_CREDENTIALS, INVALID_EMAIL, INVALID_LINK,
         PASSWORDS_DO_NOT_MATCH, normalize_email, validate_email, validate_password,
     },
+    traced::Traced,
 };
 
 /// The app's name and pages for account email, and the mailer that sends it.
@@ -239,6 +240,7 @@ async fn find_by_email<U: AuthUser, C: Connection>(
     ))
     .bind(("table", Table::from(U::TABLE)))
     .bind(("email", email.to_owned()))
+    .traced("auth.email.find_by_email")
     .await?
     .check()?
     .take(0)
@@ -262,6 +264,7 @@ async fn password_matches<C: Connection>(
                 None => {
                     let decoy: Option<String> = db
                         .query("RETURN crypto::argon2::generate(rand::string(32));")
+                        .traced("auth.email.password_matches.decoy")
                         .await?
                         .check()?
                         .take(0)?;
@@ -276,6 +279,7 @@ async fn password_matches<C: Connection>(
         .query("RETURN crypto::argon2::compare($hash, $password);")
         .bind(("hash", hash))
         .bind(("password", password.to_owned()))
+        .traced("auth.email.password_matches.compare")
         .await?
         .check()?
         .take(0)?;
@@ -368,6 +372,7 @@ pub async fn send_verification<U: AuthUser, C: Connection>(
     let found: Option<Unconfirmed> = db
         .query("SELECT email, email_verified FROM $account")
         .bind(("account", account.clone()))
+        .traced("auth.email.send_verification")
         .await?
         .check()?
         .take(0)?;
@@ -475,6 +480,7 @@ pub async fn release_unconfirmed_email<U: AuthUser, C: Connection>(
         ))
         .bind(("table", Table::from(U::TABLE)))
         .bind(("email", email))
+        .traced("auth.email.release_unconfirmed_email")
         .await?
         .check()?;
     // BEGIN and COMMIT count as statements; the RETURN is just before COMMIT.

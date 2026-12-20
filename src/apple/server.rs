@@ -18,7 +18,7 @@ use super::{
     APPLE_START_PATH, AppleChallenge, AppleHandoff, AppleHandoffRedeem, ApplePrepare,
     AppleSignedIn, tokens,
 };
-use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in};
+use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in, traced::Traced};
 
 // Both run before there is a session, so the guard has to let them through.
 // Registered here, beside the routes, so mounting the router and opening the
@@ -455,6 +455,7 @@ async fn issue<C: Connection>(
     .bind(("handoff", handoff))
     .bind(("redirect_uri", redirect_uri))
     .bind(("return_to", return_to))
+    .traced("auth.apple.issue")
     .await?
     .take::<Option<Issued>>(1)
 }
@@ -467,6 +468,7 @@ async fn consume<C: Connection>(
     Ok(db
         .query("DELETE apple_challenge WHERE state = $state AND expires_at > time::now() RETURN BEFORE")
         .bind(("state", state.to_owned()))
+        .traced("auth.apple.consume")
         .await?
         .take::<Vec<Challenge>>(0)?
         .into_iter()
@@ -500,6 +502,7 @@ async fn started<C: Connection>(
              WHERE state = $state AND handoff_secret != NONE AND expires_at > time::now() LIMIT 1",
         )
         .bind(("state", state.to_owned()))
+        .traced("auth.apple.started")
         .await?
         .take::<Vec<Started>>(0)?
         .into_iter()
@@ -524,6 +527,7 @@ async fn hand_off<C: Connection>(
     .bind(("user", user.to_owned()))
     .bind(("is_new", signed_in.is_new))
     .bind(("destination", signed_in.destination.clone()))
+    .traced("auth.apple.hand_off")
     .await?
     .take::<Option<String>>(1)
 }
@@ -549,6 +553,7 @@ async fn collect<C: Connection>(
         )
         .bind(("code", code.to_owned()))
         .bind(("secret", secret.to_owned()))
+        .traced("auth.apple.collect")
         .await?
         .take::<Vec<HandedOff>>(0)?
         .into_iter()

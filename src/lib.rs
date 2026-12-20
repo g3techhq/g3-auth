@@ -152,6 +152,9 @@ mod session_store;
 mod sign_in;
 
 #[cfg(feature = "server")]
+mod traced;
+
+#[cfg(feature = "server")]
 mod user;
 
 #[cfg(feature = "server")]

@@ -325,7 +325,7 @@ pinning in a test.
 Setup, innermost layer first:
 
 ```rust
-use g3_auth::{AuthGuard, AuthSessionLayer, AuthUser, PublicRoutes, require_session};
+use g3_auth::{AuthGuard, AuthSessionLayer, AuthUser, DbPool, DbPoolConfig, PublicRoutes, lease_db, require_session};
 
 pub enum AppUser {}
 impl AuthUser for AppUser {} // table `user`, name field `display_name`
@@ -335,12 +335,24 @@ pub type SessionContext = g3_auth::SessionContext<AppUser, Client>;
 // Panics at startup if the splash isn't `#[public]`: the redirect would loop.
 let guard = AuthGuard::for_routes(Route::Splash {});
 
+// `open` signs a connection in and selects its namespace and database.
+let pool = DbPool::connect(DbPoolConfig::from_env()?, open).await?;
+
 dioxus::server::router(App)
-    .layer(Extension(Arc::clone(&db)))
+    .layer(from_fn_with_state(pool.clone(), lease_db::<Client>))
     .layer(from_fn_with_state(guard, require_session::<AppUser, Client>))
-    .layer(AuthSessionLayer::<AppUser, Client>::new(Some(Arc::clone(&db))))
+    .layer(AuthSessionLayer::<AppUser, Client>::new(Some(pool.clone())))
     .layer(SessionLayer::new(session_store))
 ```
+
+`lease_db` gives each request the least busy pooled connection as
+`Extension(Arc<Surreal<C>>)`, so `SessionContext` and other extractors are
+unchanged. The pool opens connections on demand between `SURREALDB_POOL_MIN`
+(default 1) and `SURREALDB_POOL_MAX` (default: the minimum), growing when
+every connection has `SURREALDB_POOL_GROW_AT` requests in flight (default 2)
+and closing extras after `SURREALDB_POOL_IDLE_SECS` idle (default 300). Each
+app on a database has its own pool, so keep the total across apps near 1 to
+1.5 connections per database core: past that, throughput falls.
 
 Sessions live in SurrealDB through `SurrealSessionPool`; load
 `g3_auth::SESSIONS_SCHEMA` for its table. Mark the session cookie `Secure` in

@@ -73,7 +73,7 @@ async fn current_epoch<U: AuthUser, C: Connection>(
 /// ```ignore
 /// .layer(from_fn_with_state(guard, require_session::<AppUser, Client>))
 /// .layer(from_fn_with_state(Arc::clone(&db), enforce_credential_epoch::<AppUser, Client>))
-/// .layer(AuthSessionLayer::<AppUser, Client>::new(Some(Arc::clone(&db))))
+/// .layer(AuthSessionLayer::<AppUser, Client>::new(Some(pool.clone())))
 /// ```
 ///
 /// Reads the account under axum_session_auth's default session key; an app

@@ -54,8 +54,11 @@ impl AuthUser for Member {
 }
 
 async fn load<U: AuthUser>(db: &Arc<Surreal<Db>>, id: &str) -> anyhow::Result<SessionUser<U>> {
-    <SessionUser<U> as Authentication<_, _, Arc<Surreal<Db>>>>::load_user(id.to_string(), Some(db))
-        .await
+    <SessionUser<U> as Authentication<_, _, crate::DbPool<Db>>>::load_user(
+        id.to_string(),
+        Some(&crate::DbPool::from(Arc::clone(db))),
+    )
+    .await
 }
 
 #[tokio::test]

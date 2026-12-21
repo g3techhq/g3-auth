@@ -6,6 +6,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `DbPool`: a pool of SurrealDB connections that opens another in the
+  background when every open one is busy, up to a maximum, and closes extras
+  once idle. Sized from `SURREALDB_POOL_MIN`, `SURREALDB_POOL_MAX`,
+  `SURREALDB_POOL_GROW_AT` and `SURREALDB_POOL_IDLE_SECS` with
+  `DbPoolConfig::from_env` (default: one connection, as before). The
+  `lease_db` middleware leases the least busy connection for each request and
+  provides it as `Extension(Arc<Surreal<C>>)`, so `SessionContext` is
+  unchanged. On SurrealDB 4.1 one WebSocket connection caps an app at about
+  12k queries a second; a few pooled connections lift that.
+
+### Changed
+
+- **Breaking:** `AuthSessionLayer` and `AuthSession` take a `DbPool<C>` where
+  they took an `Arc<Surreal<C>>`, and `SurrealSessionPool::new` takes anything
+  that converts into one, so user loading and session reads spread across the
+  pool. Apps build a `DbPool`, pass `Some(pool.clone())` to
+  `AuthSessionLayer::new` and `SurrealSessionPool::new(pool.clone())`, and
+  replace `.layer(Extension(Arc::clone(&db)))` with
+  `.layer(from_fn_with_state(pool.clone(), g3_auth::lease_db::<Client>))`.
+  An `Arc<Surreal<C>>` converts into a fixed one-connection pool
+  (`DbPool::from`).
+
 ## [0.5.1] - 2026-12-19
 
 ### Added

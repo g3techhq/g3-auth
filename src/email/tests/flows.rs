@@ -105,7 +105,9 @@ async fn app(db: &Arc<Surreal<Db>>, config: AccountEmail) -> Router {
             Arc::clone(db),
             enforce_credential_epoch::<TestUser, Db>,
         ))
-        .layer(AuthSessionLayer::<TestUser, Db>::new(Some(Arc::clone(db))))
+        .layer(AuthSessionLayer::<TestUser, Db>::new(Some(
+            crate::DbPool::from(Arc::clone(db)),
+        )))
         .layer(SessionLayer::new(store))
 }
 

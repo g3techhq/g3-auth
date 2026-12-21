@@ -41,7 +41,7 @@ surrealdb-types-derive = { version = "=4.0.1", optional = true }
 # providers. `aws-lc-rs` because SurrealDB already turns it on in the same graph.
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"], optional = true }
 resend-rs = { version = "0.36.1", default-features = false, features = ["rustls-tls"], optional = true }
-tokio = { version = "1.42.0", default-features = false, features = ["time"], optional = true }
+tokio = { version = "1.42.0", default-features = false, features = ["time", "rt"], optional = true }
 tracing = { version = "0.1", optional = true }
 
 # mobile and desktop: the session cookie on a phone or desktop app
@@ -150,6 +150,8 @@ server = [
     "dep:surrealdb",
     "dep:surrealdb-types",
     "dep:serde_json",
+    # The connection pool's background open and idle sweep (src/db_pool.rs).
+    "dep:tokio",
     # Names this crate's queries in the app's traces (src/traced.rs).
     "dep:tracing",
 ]

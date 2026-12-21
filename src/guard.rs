@@ -149,7 +149,7 @@ impl AuthGuard {
 ///
 /// router
 ///     .layer(from_fn_with_state(guard, require_session::<AppUser, Client>))
-///     .layer(AuthSessionLayer::<AppUser, Client>::new(Some(db)).with_config(auth_config))
+///     .layer(AuthSessionLayer::<AppUser, Client>::new(Some(pool.clone())).with_config(auth_config))
 ///     .layer(SessionLayer::new(session_store))
 /// ```
 ///

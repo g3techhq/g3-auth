@@ -65,18 +65,36 @@
 //! // Panics at startup if the splash isn't `#[public]`: the redirect would loop.
 //! let guard = AuthGuard::for_routes(Route::Splash {});
 //!
+//! // `open` signs a new connection in and selects its namespace and database.
+//! // Sized from SURREALDB_POOL_MIN / _MAX (default: one connection).
+//! let pool = DbPool::connect(DbPoolConfig::from_env()?, open).await?;
+//!
 //! let session_store = SessionStore::new(
-//!     Some(SurrealSessionPool::new(Arc::clone(&db))),
+//!     Some(SurrealSessionPool::new(pool.clone())),
 //!     SessionConfig::default().with_secure(!cfg!(debug_assertions)),
 //! )
 //! .await?;
 //!
 //! dioxus::server::router(App)
-//!     .layer(Extension(Arc::clone(&db)))
+//!     // Leases a connection per request; extractors see `Extension(Arc<Surreal<C>>)`.
+//!     .layer(from_fn_with_state(pool.clone(), lease_db::<Client>))
 //!     .layer(from_fn_with_state(guard, require_session::<AppUser, Client>))
-//!     .layer(AuthSessionLayer::<AppUser, Client>::new(Some(Arc::clone(&db))))
+//!     .layer(AuthSessionLayer::<AppUser, Client>::new(Some(pool.clone())))
 //!     .layer(SessionLayer::new(session_store))
 //! ```
+//!
+//! # Connection pool
+//!
+//! [`DbPool`] keeps `SURREALDB_POOL_MIN` connections open (default 1) and
+//! opens another in the background whenever every open one already has
+//! `SURREALDB_POOL_GROW_AT` requests in flight (default 2), up to
+//! `SURREALDB_POOL_MAX` (default: the minimum). Connections above the minimum
+//! close after `SURREALDB_POOL_IDLE_SECS` idle (default 300). Every app on a
+//! database has its own pool, so size the maximum for the database's cores
+//! across all of them: about 1 to 1.5 connections per core in total. Past that,
+//! throughput falls. An `Arc<Surreal<C>>` converts into a fixed pool of that
+//! one connection, for tests and tools. Never clone a `Surreal<C>` itself:
+//! each clone replays a sign-in on the socket.
 //!
 //! Only the `server` feature pulls in the server side (axum, axum_session,
 //! SurrealDB). Without it, [`public`] and [`PublicRoutes`] still compile, so
@@ -129,6 +147,9 @@ pub mod email;
 pub mod google;
 
 #[cfg(feature = "server")]
+mod db_pool;
+
+#[cfg(feature = "server")]
 mod guard;
 
 #[cfg(feature = "native-jar")]
@@ -162,6 +183,9 @@ pub use guard::{
     AuthGuard, UNAUTHORIZED_BODY, is_document_navigation, is_static_asset, require_session,
     unauthenticated_response,
 };
+
+#[cfg(feature = "server")]
+pub use db_pool::{DbLease, DbPool, DbPoolConfig, lease_db};
 
 #[cfg(feature = "server")]
 pub use public::{PublicEndpoint, is_public_endpoint, public_endpoints};

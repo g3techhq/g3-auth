@@ -256,7 +256,9 @@ mod tests {
             .route("/social", get(social))
             .route("/whoami", get(whoami))
             .layer(Extension(Arc::clone(&db)))
-            .layer(AuthSessionLayer::<TestUser, Db>::new(Some(Arc::clone(&db))))
+            .layer(AuthSessionLayer::<TestUser, Db>::new(Some(
+                crate::DbPool::from(Arc::clone(&db)),
+            )))
             .layer(SessionLayer::new(store));
 
         let request = |path: &str, session: Option<&str>| {

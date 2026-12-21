@@ -270,7 +270,7 @@ struct Inner<C: Connection> {
 ///     .merge(apple_router::<AppUser, Client, _>(config, MyAccounts))
 ///     .layer(Extension(db))
 ///     .layer(from_fn_with_state(guard, require_session::<AppUser, Client>))
-///     .layer(AuthSessionLayer::<AppUser, Client>::new(Some(db)))
+///     .layer(AuthSessionLayer::<AppUser, Client>::new(Some(pool.clone())))
 ///     .layer(SessionLayer::new(store))
 /// ```
 ///

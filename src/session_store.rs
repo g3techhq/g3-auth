@@ -1,11 +1,10 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use axum_session::{DatabaseError, DatabasePool};
 use chrono::Utc;
-use surrealdb::{Connection, Surreal};
+use surrealdb::Connection;
 use surrealdb_types::{RecordId, SurrealValue, Table, ToSql, Value};
 
+use crate::DbPool;
 use crate::traced::Traced;
 
 #[derive(SurrealValue)]
@@ -90,13 +89,13 @@ COMMIT TRANSACTION;
 /// Define the table with [`SESSIONS_SCHEMA`](super::SESSIONS_SCHEMA).
 ///
 /// ```ignore
-/// let store = SessionStore::new(Some(SurrealSessionPool::new(Arc::clone(&db))), config).await?;
+/// let store = SessionStore::new(Some(SurrealSessionPool::new(pool.clone())), config).await?;
 /// ```
 pub struct SurrealSessionPool<C>
 where
     C: Connection,
 {
-    connection: Arc<Surreal<C>>,
+    pool: DbPool<C>,
     account_tracking: Option<AccountTracking>,
 }
 
@@ -104,10 +103,12 @@ impl<C> SurrealSessionPool<C>
 where
     C: Connection,
 {
-    /// A pool over the app's shared database handle.
-    pub fn new(connection: Arc<Surreal<C>>) -> Self {
+    /// Sessions over the app's [`DbPool`], or over one connection
+    /// (`Arc<Surreal<C>>` converts to a fixed pool of it). Each query leases
+    /// the least busy connection for as long as it runs.
+    pub fn new(pool: impl Into<DbPool<C>>) -> Self {
         Self {
-            connection,
+            pool: pool.into(),
             account_tracking: None,
         }
     }
@@ -143,7 +144,7 @@ where
         })?;
         let mut after = None::<RecordId>;
         loop {
-            let mut response = self.connection.query("SELECT id, sessionid, sessionstore FROM $table WHERE account_indexed != true AND ($after = NONE OR id > $after) ORDER BY id LIMIT 128")
+            let mut response = self.pool.lease().query("SELECT id, sessionid, sessionstore FROM $table WHERE account_indexed != true AND ($after = NONE OR id > $after) ORDER BY id LIMIT 128")
                 .bind(("table", Table::from(table_name))).bind(("after", after.clone())).traced("auth.session.index_account_sessions.select").await
                 .and_then(|response| response.check())
                 .map_err(|_| DatabaseError::GenericSelectError("Could not read legacy account sessions".into()))?;
@@ -153,7 +154,7 @@ where
             let full = rows.len() == 128;
             for row in rows {
                 let account = subject(&row.sessionstore, tracking)?;
-                self.connection.query("UPDATE $record SET session_account = $account, account_indexed = true WHERE sessionstore = $previous AND sessionid = $session_id")
+                self.pool.lease().query("UPDATE $record SET session_account = $account, account_indexed = true WHERE sessionstore = $previous AND sessionid = $session_id")
                     .bind(("record", row.id.clone())).bind(("account", account)).bind(("previous", row.sessionstore)).bind(("session_id", row.sessionid))
                     .traced("auth.session.index_account_sessions.update").await.and_then(|response| response.check())
                     .map_err(|_| DatabaseError::GenericInsertError("Could not index legacy account sessions".into()))?;
@@ -164,7 +165,8 @@ where
             }
         }
         let mut response = self
-            .connection
+            .pool
+            .lease()
             .query("RETURN count(SELECT id FROM $table WHERE account_indexed != true);")
             .bind(("table", Table::from(table_name)))
             .traced("auth.session.index_account_sessions.count")
@@ -213,17 +215,18 @@ where
         }
         // Retire first: even an indexing failure must not let delayed tracked
         // responses reintroduce this account's data while cleanup is retried.
-        self.connection.query("BEGIN TRANSACTION; UPSERT $fence SET account = $account, retired = true, touched_at = time::now(); DELETE $table WHERE session_account = $account; COMMIT TRANSACTION;")
+        self.pool.lease().query("BEGIN TRANSACTION; UPSERT $fence SET account = $account, retired = true, touched_at = time::now(); DELETE $table WHERE session_account = $account; COMMIT TRANSACTION;")
             .bind(("fence", fence(account))).bind(("account", account.clone())).bind(("table", Table::from(table_name)))
             .traced("auth.session.retire_account_sessions.retire").await.and_then(|response| response.check())
             .map_err(|_| DatabaseError::GenericDeleteError("Could not retire account sessions".into()))?;
         self.index_account_sessions(table_name).await?;
-        self.connection.query("BEGIN TRANSACTION; UPDATE $fence SET touched_at = time::now(); DELETE $table WHERE session_account = $account; COMMIT TRANSACTION;")
+        self.pool.lease().query("BEGIN TRANSACTION; UPDATE $fence SET touched_at = time::now(); DELETE $table WHERE session_account = $account; COMMIT TRANSACTION;")
             .bind(("fence", fence(account))).bind(("account", account.clone())).bind(("table", Table::from(table_name)))
             .traced("auth.session.retire_account_sessions.sweep").await.and_then(|response| response.check())
             .map_err(|_| DatabaseError::GenericDeleteError("Could not verify account session removal".into()))?;
         let mut response = self
-            .connection
+            .pool
+            .lease()
             .query("RETURN count(SELECT id FROM $table WHERE session_account = $account);")
             .bind(("account", account.clone()))
             .bind(("table", Table::from(table_name)))
@@ -242,7 +245,8 @@ where
             ));
         }
         let retired: Option<bool> = self
-            .connection
+            .pool
+            .lease()
             .query("SELECT VALUE retired FROM ONLY $fence")
             .bind(("fence", fence(account)))
             .traced("auth.session.retire_account_sessions.fence")
@@ -269,11 +273,11 @@ where
 }
 
 // By hand: deriving would demand `C: Clone + Debug`, which connection
-// engine types needn't be, while an `Arc` clones regardless.
+// engine types needn't be, while the pool clones regardless.
 impl<C: Connection> Clone for SurrealSessionPool<C> {
     fn clone(&self) -> Self {
         Self {
-            connection: Arc::clone(&self.connection),
+            pool: self.pool.clone(),
             account_tracking: self.account_tracking,
         }
     }
@@ -298,7 +302,8 @@ where
     // an object rather than the number, so every count failed to decode.
     async fn count(&self, table_name: &str) -> Result<i64, DatabaseError> {
         let mut response = self
-            .connection
+            .pool
+            .lease()
             .query("RETURN count(SELECT id FROM $table_name)")
             .bind(("table_name", Table::from(table_name)))
             .traced("auth.session.count")
@@ -322,7 +327,8 @@ where
             // Default pools keep the original write shape and remain usable
             // before an app rolls out the opt-in tracking schema.
             let _: Option<Value> = self
-                .connection
+                .pool
+                .lease()
                 .upsert((table_name, id))
                 .content(StoredSession {
                     sessionstore: session.to_string(),
@@ -345,7 +351,8 @@ where
             account_indexed: true,
         };
         if let Some(account) = account {
-            self.connection
+            self.pool
+                .lease()
                 .query(TRACKED_STORE)
                 .bind(("fence", fence(&account)))
                 .bind(("account", account))
@@ -363,7 +370,8 @@ where
                 })?;
         } else {
             let _: Option<Value> = self
-                .connection
+                .pool
+                .lease()
                 .upsert((table_name, id))
                 .content(content)
                 .traced("auth.session.store.anonymous")
@@ -378,7 +386,8 @@ where
 
     async fn load(&self, id: &str, table_name: &str) -> Result<Option<String>, DatabaseError> {
         let mut response = self
-            .connection
+            .pool
+            .lease()
             .query(
                 r#"
                     SELECT VALUE sessionstore
@@ -404,7 +413,8 @@ where
     }
 
     async fn delete_one_by_id(&self, id: &str, table_name: &str) -> Result<(), DatabaseError> {
-        self.connection
+        self.pool
+            .lease()
             .query("DELETE $table_name WHERE sessionid = $session_id")
             .bind(("table_name", Table::from(table_name)))
             .bind(("session_id", id.to_string()))
@@ -417,7 +427,8 @@ where
 
     async fn exists(&self, id: &str, table_name: &str) -> Result<bool, DatabaseError> {
         let mut response = self
-            .connection
+            .pool
+            .lease()
             .query(
                 r#"
                     SELECT VALUE sessionid
@@ -446,7 +457,8 @@ where
 
     async fn delete_by_expiry(&self, table_name: &str) -> Result<Vec<String>, DatabaseError> {
         let mut response = self
-            .connection
+            .pool
+            .lease()
             .query(
                 r#"
                     DELETE $table_name
@@ -467,7 +479,8 @@ where
     }
 
     async fn delete_all(&self, table_name: &str) -> Result<(), DatabaseError> {
-        self.connection
+        self.pool
+            .lease()
             .query("DELETE $table_name")
             .bind(("table_name", Table::from(table_name)))
             .traced("auth.session.delete_all")
@@ -479,7 +492,8 @@ where
 
     async fn get_ids(&self, table_name: &str) -> Result<Vec<String>, DatabaseError> {
         let mut response = self
-            .connection
+            .pool
+            .lease()
             .query(
                 r#"
                     SELECT VALUE sessionid

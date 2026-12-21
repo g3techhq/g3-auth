@@ -9,7 +9,7 @@ use axum_session_auth::Authentication;
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::{RecordId, SurrealValue, ToSql};
 
-use super::SurrealSessionPool;
+use super::{DbPool, SurrealSessionPool};
 use crate::traced::Traced;
 
 /// Describes where an app keeps its accounts, so [`SessionUser`] can load
@@ -115,16 +115,15 @@ struct LoadedUser {
 }
 
 #[async_trait]
-impl<U, C> Authentication<SessionUser<U>, String, Arc<Surreal<C>>> for SessionUser<U>
+impl<U, C> Authentication<SessionUser<U>, String, DbPool<C>> for SessionUser<U>
 where
     U: AuthUser,
     C: Connection,
 {
-    async fn load_user(
-        userid: String,
-        db: Option<&Arc<Surreal<C>>>,
-    ) -> anyhow::Result<SessionUser<U>> {
-        let db = db.ok_or_else(|| anyhow::anyhow!("Database connection not provided"))?;
+    async fn load_user(userid: String, pool: Option<&DbPool<C>>) -> anyhow::Result<SessionUser<U>> {
+        let db = pool
+            .ok_or_else(|| anyhow::anyhow!("Database connection not provided"))?
+            .lease();
         let filter = U::FILTER
             .map(|filter| format!(" WHERE {filter}"))
             .unwrap_or_default();
@@ -160,16 +159,12 @@ where
 
 /// The auth session a request carries, as `axum_session_auth` resolves it.
 pub type AuthSession<U, C> =
-    axum_session_auth::AuthSession<SessionUser<U>, String, SurrealSessionPool<C>, Arc<Surreal<C>>>;
+    axum_session_auth::AuthSession<SessionUser<U>, String, SurrealSessionPool<C>, DbPool<C>>;
 
 /// The layer that resolves [`AuthSession`], with the database handle it
 /// loads users from.
-pub type AuthSessionLayer<U, C> = axum_session_auth::AuthSessionLayer<
-    SessionUser<U>,
-    String,
-    SurrealSessionPool<C>,
-    Arc<Surreal<C>>,
->;
+pub type AuthSessionLayer<U, C> =
+    axum_session_auth::AuthSessionLayer<SessionUser<U>, String, SurrealSessionPool<C>, DbPool<C>>;
 
 /// An extractor bundling what most server functions need: the database,
 /// the auth session (to sign in or out), and the resolved user.

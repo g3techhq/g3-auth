@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-21
+
+### Added
+
+- `DbPool::with_request_timeout(paths, limit)`: a route's own time limit in
+  `lease_db`, or none. 0.8.0's 60 s limit cut off work that is honestly long,
+  such as a file import, part way through.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

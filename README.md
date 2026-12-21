@@ -363,6 +363,10 @@ connection checked at once. Without these, a connection the server dropped
 (SurrealDB 4.1 closes a WebSocket that misses three pings, which a CPU-starved
 app can) left every request on it waiting forever.
 
+The limit cancels a handler where it stands, so give honestly long routes
+their own: `pool.with_request_timeout(&["/api/v1/import_csv"], Duration::ZERO)`
+(zero is no limit; a path is the route's pattern, like `/api/v1/videos/{id}`).
+
 Sessions live in SurrealDB through `SurrealSessionPool`; load
 `g3_auth::SESSIONS_SCHEMA` for its table. Mark the session cookie `Secure` in
 production: `SessionConfig::default().with_secure(!cfg!(debug_assertions))`.

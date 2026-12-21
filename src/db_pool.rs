@@ -51,7 +51,7 @@ use std::{
 };
 
 use axum::{
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -75,6 +75,7 @@ pub struct DbPoolConfig {
     pub health_every: Duration,
     /// [`lease_db`] answers 503 to a request still running after this long,
     /// and has its connection checked at once. Zero turns the limit off.
+    /// [`DbPool::with_request_timeout`] sets it per route.
     pub request_timeout: Duration,
 }
 
@@ -198,12 +199,15 @@ impl<C: Connection> Inner<C> {
 /// A pool of SurrealDB connections. Cheap to clone; clones share the pool.
 pub struct DbPool<C: Connection> {
     inner: Arc<Inner<C>>,
+    /// Routes with their own time limit in [`lease_db`].
+    limits: Vec<(&'static [&'static str], Duration)>,
 }
 
 impl<C: Connection> Clone for DbPool<C> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+            limits: self.limits.clone(),
         }
     }
 }
@@ -308,7 +312,34 @@ impl<C: Connection> DbPool<C> {
                 started: Instant::now(),
                 check_now: tokio::sync::Notify::new(),
             }),
+            limits: Vec::new(),
         }
+    }
+
+    /// Gives `paths` their own time limit in [`lease_db`], in place of
+    /// `request_timeout`; zero means none. For routes whose work is honestly
+    /// long: a file import, a slow upstream. The limit cancels the handler
+    /// where it stands, so an import it cuts off stays half done.
+    ///
+    /// A path is the route's pattern as registered
+    /// (`"/api/v1/playback/{video_id}"`). Call it before handing the pool to
+    /// `lease_db`: clones made earlier keep the limits they had.
+    #[must_use]
+    pub fn with_request_timeout(mut self, paths: &'static [&'static str], limit: Duration) -> Self {
+        self.limits.push((paths, limit));
+        self
+    }
+
+    fn request_timeout(&self, request: &Request) -> Duration {
+        let path = request
+            .extensions()
+            .get::<MatchedPath>()
+            .map_or_else(|| request.uri().path(), MatchedPath::as_str);
+        self.limits
+            .iter()
+            .rev()
+            .find(|(paths, _)| paths.contains(&path))
+            .map_or(self.inner.config.request_timeout, |(_, limit)| *limit)
     }
 
     /// Connections open right now.
@@ -573,7 +604,7 @@ pub async fn lease_db<C: Connection>(
 ) -> Response {
     let lease = pool.lease();
     request.extensions_mut().insert(Arc::clone(lease.db()));
-    let limit = pool.inner.config.request_timeout;
+    let limit = pool.request_timeout(&request);
     let response = if limit.is_zero() {
         next.run(request).await
     } else {
@@ -959,6 +990,40 @@ mod tests {
             0,
             "the lease is released"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_route_can_have_its_own_time_limit() -> anyhow::Result<()> {
+        use axum::{Router, body::Body, middleware::from_fn_with_state, routing::get};
+        use tower::ServiceExt;
+        async fn slow() -> &'static str {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            "done"
+        }
+        let mut cfg = config(1, 1);
+        cfg.request_timeout = Duration::from_millis(50);
+        let pool = DbPool::connect(cfg, mem)
+            .await?
+            .with_request_timeout(&["/import"], Duration::ZERO)
+            .with_request_timeout(&["/videos/{id}"], Duration::from_secs(5));
+        let app = Router::new()
+            .route("/import", get(slow))
+            .route("/videos/{id}", get(slow))
+            .route("/page", get(slow))
+            .layer(from_fn_with_state(pool, lease_db::<Db>));
+        for (path, status) in [
+            ("/import", StatusCode::OK),
+            ("/videos/7", StatusCode::OK),
+            ("/page", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let request = Request::get(path).body(Body::empty())?;
+            assert_eq!(
+                app.clone().oneshot(request).await?.status(),
+                status,
+                "{path}"
+            );
+        }
         Ok(())
     }
 }

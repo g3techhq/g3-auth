@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
+### Changed
+
+- **Breaking:** built on SurrealDB 4.1.2 (was 4.0.1), pinned exactly like the
+  apps. Apps move to `surrealdb = "=4.1.2"`, `surrealdb-types = "=4.1.2"` and
+  `g3-auth = "0.7"` together; a SurrealDB 4.0.1 server keeps working with it,
+  and a 4.1.2 server with 0.6.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

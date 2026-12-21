@@ -1,6 +1,6 @@
 [package]
 name = "g3-auth"
-version = "0.6.0"
+version = "0.7.0"
 
 edition = "2024"
 rust-version = "1.95"
@@ -31,11 +31,10 @@ inventory = { version = "0.3.20", optional = true }
 url = { version = "2.5", optional = true }
 governor = { version = "0.10", optional = true }
 # Pinned exactly, like the apps: one copy of SurrealDB in the graph.
-surrealdb = { version = "=4.0.1", default-features = false, optional = true }
-surrealdb-types = { version = "=4.0.1", optional = true }
-# surrealdb-types 4.0.1 takes any 4.x derive, and the 4.1 derive does not
-# build with it; this keeps a fresh resolve on the matching one.
-surrealdb-types-derive = { version = "=4.0.1", optional = true }
+surrealdb = { version = "=4.1.2", default-features = false, optional = true }
+surrealdb-types = { version = "=4.1.2", optional = true }
+# The derive behind `record-id`'s client copy, kept on the same release.
+surrealdb-types-derive = { version = "=4.1.2", optional = true }
 
 # email: Resend through its official SDK; SMTP remains available for other
 # providers. `aws-lc-rs` because SurrealDB already turns it on in the same graph.
@@ -163,17 +162,7 @@ dioxus = { version = "=0.8.0-alpha.4", features = ["fullstack", "server", "route
 tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
 # An in-memory database for the session store and user loading tests.
-surrealdb = { version = "=4.0.1", default-features = false, features = ["kv-mem"] }
-# surrealdb 4.0.1's crates take any 4.x of each other, and these changed
-# incompatibly in 4.1, so the embedded engine above fails to build on a fresh
-# resolve. Test-only: the server build (protocol-ws) does not reach them.
-surrealdb-collections = "=4.0.1"
-surrealdb-iam = "=4.0.1"
-surrealdb-keyspace-macro = "=4.0.1"
-surrealdb-parse-common = "=4.0.1"
-surrealdb-parser-next = "=4.0.1"
-surrealdb-stored-derive = "=4.0.1"
-surrealdb-strand = "=4.0.1"
+surrealdb = { version = "=4.1.2", default-features = false, features = ["kv-mem"] }
 # Wire-format tests for `record_id`: JSON is what server functions answer
 # with, CBOR is fullstack's hydration data.
 serde_json = "1"

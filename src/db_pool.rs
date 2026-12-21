@@ -185,13 +185,22 @@ impl<C: Connection> DbPool<C> {
     /// Opens `config.min` connections with `open` (each one signed in and on
     /// its namespace and database), and starts the idle sweep when the pool
     /// can grow. `open` is called again for each connection the pool adds.
-    pub async fn connect<F, Fut>(config: DbPoolConfig, open: F) -> anyhow::Result<Self>
+    ///
+    /// `open` may fail with any displayable error (`anyhow::Error`, Dioxus's
+    /// `CapturedError`, ...). A failure at startup is returned with that
+    /// error's message, so an opener that keeps values out of its messages
+    /// keeps them out of this one too.
+    pub async fn connect<F, Fut, E>(config: DbPoolConfig, open: F) -> anyhow::Result<Self>
     where
         F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = anyhow::Result<Surreal<C>>> + Send + 'static,
+        Fut: Future<Output = Result<Surreal<C>, E>> + Send + 'static,
+        E: fmt::Display + Send + 'static,
     {
         config.validate()?;
-        let open: Arc<Opener<C>> = Arc::new(move || Box::pin(open()));
+        let open: Arc<Opener<C>> = Arc::new(move || {
+            let opening = open();
+            Box::pin(async move { opening.await.map_err(|error| anyhow::anyhow!("{error}")) })
+        });
         let mut dbs = Vec::with_capacity(config.min);
         for _ in 0..config.min {
             dbs.push(Arc::new(open().await?));
@@ -600,6 +609,25 @@ mod tests {
         let one: Option<i64> = held[5].query("RETURN 1").await?.take(0)?;
         assert_eq!(one, Some(1));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_opener_may_fail_with_any_displayable_error() {
+        #[derive(Debug)]
+        struct Refused;
+        impl fmt::Display for Refused {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Could not reach SurrealDB at SURREALDB_HOST.")
+            }
+        }
+        let error =
+            DbPool::<Db>::connect(config(1, 2), || async { Err::<Surreal<Db>, _>(Refused) })
+                .await
+                .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Could not reach SurrealDB at SURREALDB_HOST."
+        );
     }
 
     #[tokio::test]

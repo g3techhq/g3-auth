@@ -354,6 +354,15 @@ and closing extras after `SURREALDB_POOL_IDLE_SECS` idle (default 300). Each
 app on a database has its own pool, so keep the total across apps near 1 to
 1.5 connections per database core: past that, throughput falls.
 
+The pool checks each connection every `SURREALDB_POOL_HEALTH_SECS` (default
+10; 0 turns it off) and replaces one that fails two checks in a row; leases
+skip a connection known to be dead. `lease_db` answers 503 (with
+`Retry-After: 5`) to a request still running after
+`SURREALDB_REQUEST_TIMEOUT_SECS` (default 60; 0 turns it off) and has its
+connection checked at once. Without these, a connection the server dropped
+(SurrealDB 4.1 closes a WebSocket that misses three pings, which a CPU-starved
+app can) left every request on it waiting forever.
+
 Sessions live in SurrealDB through `SurrealSessionPool`; load
 `g3_auth::SESSIONS_SCHEMA` for its table. Mark the session cookie `Secure` in
 production: `SessionConfig::default().with_secure(!cfg!(debug_assertions))`.

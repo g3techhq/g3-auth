@@ -12,6 +12,14 @@
 //! up to `max`. Connections above `min` that sit idle for `idle_after` are
 //! closed. Requests never wait for a connection to open.
 //!
+//! A connection can die under the pool: SurrealDB 4.1 closes a WebSocket whose
+//! client misses three pings, which a CPU-starved app can, and the SDK's
+//! reconnect then left every query on it waiting forever (staging, 2026-12-21).
+//! So the pool checks each connection every `health_every` and replaces one
+//! that fails twice, leases skip a connection known to be dead, and
+//! [`lease_db`] answers 503 to a request still running after
+//! `request_timeout` instead of holding it (and its client) indefinitely.
+//!
 //! Wiring, in the app's server setup:
 //!
 //! ```ignore
@@ -44,8 +52,9 @@ use std::{
 
 use axum::{
     extract::{Request, State},
+    http::{StatusCode, header},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use surrealdb::{Connection, Surreal};
 
@@ -61,6 +70,12 @@ pub struct DbPoolConfig {
     pub grow_at: usize,
     /// Close a connection above `min` once it has been idle this long.
     pub idle_after: Duration,
+    /// Check every connection this often and replace one that fails twice.
+    /// Zero turns the check off. Only pools that can open connections check.
+    pub health_every: Duration,
+    /// [`lease_db`] answers 503 to a request still running after this long,
+    /// and has its connection checked at once. Zero turns the limit off.
+    pub request_timeout: Duration,
 }
 
 impl Default for DbPoolConfig {
@@ -71,6 +86,8 @@ impl Default for DbPoolConfig {
             max: 1,
             grow_at: 2,
             idle_after: Duration::from_secs(300),
+            health_every: Duration::from_secs(10),
+            request_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -78,8 +95,10 @@ impl Default for DbPoolConfig {
 impl DbPoolConfig {
     /// Reads `SURREALDB_POOL_MIN` (default 1), `SURREALDB_POOL_MAX` (default
     /// `min`), `SURREALDB_POOL_GROW_AT` (default 2) and
-    /// `SURREALDB_POOL_IDLE_SECS` (default 300). An unset variable takes its
-    /// default; a set one that is not a valid number is an error, named.
+    /// `SURREALDB_POOL_IDLE_SECS` (default 300), `SURREALDB_POOL_HEALTH_SECS`
+    /// (default 10, 0 = off) and `SURREALDB_REQUEST_TIMEOUT_SECS` (default 60,
+    /// 0 = off). An unset variable takes its default; a set one that is not a
+    /// valid number is an error, named.
     pub fn from_env() -> anyhow::Result<Self> {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
@@ -100,11 +119,15 @@ impl DbPoolConfig {
         let max = num("SURREALDB_POOL_MAX")?.unwrap_or(min);
         let grow_at = num("SURREALDB_POOL_GROW_AT")?.unwrap_or(2);
         let idle = num("SURREALDB_POOL_IDLE_SECS")?.unwrap_or(300);
+        let health = num("SURREALDB_POOL_HEALTH_SECS")?.unwrap_or(10);
+        let timeout = num("SURREALDB_REQUEST_TIMEOUT_SECS")?.unwrap_or(60);
         let config = Self {
             min,
             max,
             grow_at,
             idle_after: Duration::from_secs(idle as u64),
+            health_every: Duration::from_secs(health as u64),
+            request_timeout: Duration::from_secs(timeout as u64),
         };
         config.validate()?;
         Ok(config)
@@ -132,6 +155,25 @@ struct Slot<C: Connection> {
     in_flight: AtomicUsize,
     /// Milliseconds since the pool started, when this slot was last released.
     last_used: AtomicU64,
+    /// Health checks failed in a row.
+    failures: AtomicUsize,
+    /// Failed its checks: leases avoid it until it is replaced.
+    dead: AtomicBool,
+    /// A request on it ran past `request_timeout`: one failed check is enough.
+    suspect: AtomicBool,
+}
+
+impl<C: Connection> Slot<C> {
+    fn new(db: Arc<Surreal<C>>, now_ms: u64) -> Arc<Self> {
+        Arc::new(Self {
+            db,
+            in_flight: AtomicUsize::new(0),
+            last_used: AtomicU64::new(now_ms),
+            failures: AtomicUsize::new(0),
+            dead: AtomicBool::new(false),
+            suspect: AtomicBool::new(false),
+        })
+    }
 }
 
 struct Inner<C: Connection> {
@@ -143,6 +185,8 @@ struct Inner<C: Connection> {
     retry_after: AtomicU64,
     next: AtomicUsize,
     started: Instant,
+    /// Wakes the health check early, after a request timed out.
+    check_now: tokio::sync::Notify,
 }
 
 impl<C: Connection> Inner<C> {
@@ -210,6 +254,7 @@ impl<C: Connection> DbPool<C> {
         if grows {
             pool.spawn_sweep();
         }
+        pool.spawn_health();
         Ok(pool)
     }
 
@@ -242,6 +287,7 @@ impl<C: Connection> DbPool<C> {
         if grows {
             pool.spawn_sweep();
         }
+        pool.spawn_health();
         Ok(pool)
     }
 
@@ -250,16 +296,7 @@ impl<C: Connection> DbPool<C> {
         config: DbPoolConfig,
         open: Option<Arc<Opener<C>>>,
     ) -> Self {
-        let slots = dbs
-            .into_iter()
-            .map(|db| {
-                Arc::new(Slot {
-                    db,
-                    in_flight: AtomicUsize::new(0),
-                    last_used: AtomicU64::new(0),
-                })
-            })
-            .collect();
+        let slots = dbs.into_iter().map(|db| Slot::new(db, 0)).collect();
         Self {
             inner: Arc::new(Inner {
                 slots: RwLock::new(slots),
@@ -269,6 +306,7 @@ impl<C: Connection> DbPool<C> {
                 retry_after: AtomicU64::new(0),
                 next: AtomicUsize::new(0),
                 started: Instant::now(),
+                check_now: tokio::sync::Notify::new(),
             }),
         }
     }
@@ -296,16 +334,24 @@ impl<C: Connection> DbPool<C> {
         let n = slots.len();
         // Start the scan at a rotating index, so ties spread across connections.
         let start = self.inner.next.fetch_add(1, Ordering::Relaxed) % n;
+        // A dead connection is only used when every connection is dead.
+        let rank = |slot: &Slot<C>| {
+            (
+                slot.dead.load(Ordering::Relaxed),
+                slot.in_flight.load(Ordering::Relaxed),
+            )
+        };
         let mut best = &slots[start];
-        let mut best_load = best.in_flight.load(Ordering::Relaxed);
+        let mut best_rank = rank(best);
         for i in 1..n {
             let slot = &slots[(start + i) % n];
-            let load = slot.in_flight.load(Ordering::Relaxed);
-            if load < best_load {
+            let slot_rank = rank(slot);
+            if slot_rank < best_rank {
                 best = slot;
-                best_load = load;
+                best_rank = slot_rank;
             }
         }
+        let best_load = best_rank.1;
         // Counted while the read lock is held, so the sweep (which takes the
         // write lock) never closes a connection that is being handed out.
         best.in_flight.fetch_add(1, Ordering::AcqRel);
@@ -347,11 +393,7 @@ impl<C: Connection> DbPool<C> {
                     let mut slots = inner.slots.write().unwrap_or_else(|e| e.into_inner());
                     if slots.len() < inner.config.max {
                         let now = inner.now_ms();
-                        slots.push(Arc::new(Slot {
-                            db: Arc::new(db),
-                            in_flight: AtomicUsize::new(0),
-                            last_used: AtomicU64::new(now),
-                        }));
+                        slots.push(Slot::new(Arc::new(db), now));
                     }
                 }
                 Err(_) => {
@@ -380,6 +422,94 @@ impl<C: Connection> DbPool<C> {
                 sweep(&inner);
             }
         });
+    }
+}
+
+/// How long one health check, or opening a replacement, may take.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+const REPLACE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Failed checks in a row before a connection is replaced.
+const FAILURES_TO_REPLACE: usize = 2;
+
+impl<C: Connection> DbPool<C> {
+    /// Checks every connection each `health_every` (or at once after a request
+    /// timed out), and replaces the ones that keep failing.
+    fn spawn_health(&self) {
+        let every = self.inner.config.health_every;
+        if every.is_zero() || self.inner.open.is_none() {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                {
+                    let Some(inner) = weak.upgrade() else { return };
+                    tokio::select! {
+                        _ = tokio::time::sleep(every) => {}
+                        _ = inner.check_now.notified() => {}
+                    }
+                }
+                let Some(inner) = weak.upgrade() else { return };
+                check_health(&inner).await;
+            }
+        });
+    }
+}
+
+async fn check_health<C: Connection>(inner: &Arc<Inner<C>>) {
+    let slots: Vec<Arc<Slot<C>>> = inner
+        .slots
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let checks: Vec<_> = slots
+        .iter()
+        .map(|slot| {
+            let db = Arc::clone(&slot.db);
+            tokio::spawn(async move {
+                matches!(
+                    tokio::time::timeout(HEALTH_TIMEOUT, db.health()).await,
+                    Ok(Ok(()))
+                )
+            })
+        })
+        .collect();
+    for (slot, check) in slots.iter().zip(checks) {
+        let healthy = check.await.unwrap_or(false);
+        let suspect = slot.suspect.swap(false, Ordering::AcqRel);
+        if healthy {
+            slot.failures.store(0, Ordering::Relaxed);
+            continue;
+        }
+        let failures = slot.failures.fetch_add(1, Ordering::AcqRel) + 1;
+        if failures >= FAILURES_TO_REPLACE || suspect {
+            if !slot.dead.swap(true, Ordering::AcqRel) {
+                tracing::warn!(target: "g3::telemetry", code = "db_pool_connection_dead", "a pooled database connection stopped answering");
+            }
+            replace(inner, slot).await;
+        }
+    }
+}
+
+/// Opens a connection in `dead`'s place. Requests still holding the old one
+/// keep their `Arc` until they finish (or time out in [`lease_db`]).
+async fn replace<C: Connection>(inner: &Arc<Inner<C>>, dead: &Arc<Slot<C>>) {
+    let Some(open) = inner.open.clone() else {
+        return;
+    };
+    match tokio::time::timeout(REPLACE_TIMEOUT, open()).await {
+        Ok(Ok(db)) => {
+            let fresh = Slot::new(Arc::new(db), inner.now_ms());
+            let mut slots = inner.slots.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(at) = slots.iter().position(|s| Arc::ptr_eq(s, dead)) {
+                slots[at] = fresh;
+                tracing::info!(target: "g3::telemetry", code = "db_pool_connection_replaced", "replaced a dead pooled database connection");
+            }
+        }
+        _ => {
+            // Stays dead and avoided; the next check tries again.
+            tracing::warn!(target: "g3::telemetry", code = "db_pool_replace_failed", "a replacement database connection failed to open");
+        }
     }
 }
 
@@ -443,7 +573,26 @@ pub async fn lease_db<C: Connection>(
 ) -> Response {
     let lease = pool.lease();
     request.extensions_mut().insert(Arc::clone(lease.db()));
-    let response = next.run(request).await;
+    let limit = pool.inner.config.request_timeout;
+    let response = if limit.is_zero() {
+        next.run(request).await
+    } else {
+        match tokio::time::timeout(limit, next.run(request)).await {
+            Ok(response) => response,
+            Err(_) => {
+                // Possibly a dead connection: have it checked now rather than
+                // at the next tick.
+                lease.slot.suspect.store(true, Ordering::Release);
+                pool.inner.check_now.notify_one();
+                tracing::warn!(target: "g3::telemetry", code = "db_request_timed_out", "a request ran past the database request timeout");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, "5")],
+                )
+                    .into_response()
+            }
+        }
+    };
     drop(lease);
     response
 }
@@ -465,6 +614,8 @@ mod tests {
             max,
             grow_at: 2,
             idle_after: Duration::from_millis(50),
+            health_every: Duration::ZERO,
+            request_timeout: Duration::ZERO,
         }
     }
 
@@ -485,6 +636,8 @@ mod tests {
             "SURREALDB_POOL_MAX" => Some(" 4 ".into()),
             "SURREALDB_POOL_GROW_AT" => Some("3".into()),
             "SURREALDB_POOL_IDLE_SECS" => Some("60".into()),
+            "SURREALDB_POOL_HEALTH_SECS" => Some("0".into()),
+            "SURREALDB_REQUEST_TIMEOUT_SECS" => Some("15".into()),
             _ => None,
         })
         .unwrap();
@@ -494,7 +647,9 @@ mod tests {
                 min: 2,
                 max: 4,
                 grow_at: 3,
-                idle_after: Duration::from_secs(60)
+                idle_after: Duration::from_secs(60),
+                health_every: Duration::ZERO,
+                request_timeout: Duration::from_secs(15),
             }
         );
     }
@@ -553,7 +708,17 @@ mod tests {
     async fn take(pool: &DbPool<Db>, held: &mut Vec<DbLease<Db>>, n: usize) {
         for _ in 0..n {
             held.push(pool.lease());
-            settle().await;
+            grown(pool).await;
+        }
+    }
+
+    /// Waits until no connection is being opened, so the next lease sees the
+    /// pool it grew (a fixed sleep raced with slow opens under parallel tests).
+    async fn grown(pool: &DbPool<Db>) {
+        tokio::task::yield_now().await;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pool.inner.growing.load(Ordering::Acquire) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
 
@@ -717,6 +882,82 @@ mod tests {
                 .in_flight
                 .load(Ordering::SeqCst),
             0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn leases_avoid_a_dead_connection_and_replacing_it_restores_the_pool()
+    -> anyhow::Result<()> {
+        let pool = DbPool::connect(config(2, 2), mem).await?;
+        let dead = {
+            let slots = pool.inner.slots.read().unwrap();
+            slots[0].dead.store(true, Ordering::Release);
+            Arc::clone(&slots[0])
+        };
+        // Every lease goes to the live connection, however busy it gets.
+        let held: Vec<_> = (0..4).map(|_| pool.lease()).collect();
+        assert!(held.iter().all(|l| !Arc::ptr_eq(&l.slot, &dead)));
+        drop(held);
+
+        replace(&pool.inner, &dead).await;
+        let slots = pool.inner.slots.read().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(
+            slots
+                .iter()
+                .all(|s| !Arc::ptr_eq(s, &dead) && !s.dead.load(Ordering::Acquire))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_healthy_connection_passes_its_check_and_keeps_its_place() -> anyhow::Result<()> {
+        let pool = DbPool::connect(config(1, 1), mem).await?;
+        let original = pool.primary();
+        let slot = Arc::clone(&pool.inner.slots.read().unwrap()[0]);
+        slot.failures.store(1, Ordering::Release);
+        slot.suspect.store(true, Ordering::Release);
+        check_health(&pool.inner).await;
+        assert!(Arc::ptr_eq(&pool.primary(), &original));
+        assert_eq!(slot.failures.load(Ordering::Acquire), 0);
+        assert!(!slot.suspect.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_past_the_time_limit_gets_503_and_flags_its_connection() -> anyhow::Result<()>
+    {
+        use axum::{Router, body::Body, middleware::from_fn_with_state, routing::get};
+        use tower::ServiceExt;
+        let mut cfg = config(1, 1);
+        cfg.request_timeout = Duration::from_millis(50);
+        let pool = DbPool::connect(cfg, mem).await?;
+        let app = Router::new()
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    "late"
+                }),
+            )
+            .route("/fast", get(|| async { "ok" }))
+            .layer(from_fn_with_state(pool.clone(), lease_db::<Db>));
+        let fast = app
+            .clone()
+            .oneshot(Request::get("/fast").body(Body::empty())?)
+            .await?;
+        assert_eq!(fast.status(), StatusCode::OK);
+        let slow = app
+            .oneshot(Request::get("/slow").body(Body::empty())?)
+            .await?;
+        assert_eq!(slow.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let slot = Arc::clone(&pool.inner.slots.read().unwrap()[0]);
+        assert!(slot.suspect.load(Ordering::Acquire));
+        assert_eq!(
+            slot.in_flight.load(Ordering::Acquire),
+            0,
+            "the lease is released"
         );
         Ok(())
     }

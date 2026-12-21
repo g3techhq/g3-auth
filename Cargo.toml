@@ -1,6 +1,6 @@
 [package]
 name = "g3-auth"
-version = "0.7.0"
+version = "0.8.0"
 
 edition = "2024"
 rust-version = "1.95"
@@ -40,7 +40,7 @@ surrealdb-types-derive = { version = "=4.1.2", optional = true }
 # providers. `aws-lc-rs` because SurrealDB already turns it on in the same graph.
 lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"], optional = true }
 resend-rs = { version = "0.36.1", default-features = false, features = ["rustls-tls"], optional = true }
-tokio = { version = "1.42.0", default-features = false, features = ["time", "rt"], optional = true }
+tokio = { version = "1.42.0", default-features = false, features = ["time", "rt", "sync", "macros"], optional = true }
 tracing = { version = "0.1", optional = true }
 
 # mobile and desktop: the session cookie on a phone or desktop app

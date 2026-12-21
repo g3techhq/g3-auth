@@ -6,6 +6,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-21
+
+### Added
+
+- `DbPool` health checks: every `SURREALDB_POOL_HEALTH_SECS` (default 10) each
+  connection is checked, with a 5 s limit; one that fails twice in a row is
+  replaced with a freshly opened connection, and leases skip it meanwhile.
+- `lease_db` request time limit, `SURREALDB_REQUEST_TIMEOUT_SECS` (default 60):
+  a request still running answers 503 with `Retry-After: 5`, and its
+  connection is checked at once.
+
+### Changed
+
+- **Breaking:** `DbPoolConfig` has two new fields, `health_every` and
+  `request_timeout`; struct literals must set them (or use
+  `..DbPoolConfig::default()`).
+
+### Fixed
+
+- A database connection the server dropped no longer hangs every request on
+  it forever. Under load on staging, SurrealDB 4.1 closed the app's
+  WebSockets and media-mancer stopped answering until it was restarted.
+
 ## [0.7.0] - 2026-12-21
 
 ### Changed

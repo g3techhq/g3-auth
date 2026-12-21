@@ -213,6 +213,38 @@ impl<C: Connection> DbPool<C> {
         Ok(pool)
     }
 
+    /// Like [`connect`](Self::connect), but `first`, a connection the app
+    /// already opened, is the pool's first connection (never closed);
+    /// `open` makes the rest. For an app that checks the database before it
+    /// sizes a pool, or that hands the same connection to background work.
+    pub async fn with_first<F, Fut, E>(
+        first: Arc<Surreal<C>>,
+        config: DbPoolConfig,
+        open: F,
+    ) -> anyhow::Result<Self>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Surreal<C>, E>> + Send + 'static,
+        E: fmt::Display + Send + 'static,
+    {
+        config.validate()?;
+        let open: Arc<Opener<C>> = Arc::new(move || {
+            let opening = open();
+            Box::pin(async move { opening.await.map_err(|error| anyhow::anyhow!("{error}")) })
+        });
+        let mut dbs = Vec::with_capacity(config.min);
+        dbs.push(first);
+        while dbs.len() < config.min {
+            dbs.push(Arc::new(open().await?));
+        }
+        let grows = config.max > config.min;
+        let pool = Self::build(dbs, config, Some(open));
+        if grows {
+            pool.spawn_sweep();
+        }
+        Ok(pool)
+    }
+
     fn build(
         dbs: Vec<Arc<Surreal<C>>>,
         config: DbPoolConfig,
@@ -628,6 +660,18 @@ mod tests {
             error.to_string(),
             "Could not reach SurrealDB at SURREALDB_HOST."
         );
+    }
+
+    #[tokio::test]
+    async fn with_first_adopts_the_connection_and_grows_from_it() -> anyhow::Result<()> {
+        let first = Arc::new(mem().await?);
+        let pool = DbPool::with_first(Arc::clone(&first), config(2, 3), mem).await?;
+        assert_eq!(pool.size(), 2, "min counts the adopted connection");
+        assert!(Arc::ptr_eq(&pool.primary(), &first));
+        let mut held = Vec::new();
+        take(&pool, &mut held, 5).await;
+        assert_eq!(pool.size(), 3);
+        Ok(())
     }
 
     #[tokio::test]

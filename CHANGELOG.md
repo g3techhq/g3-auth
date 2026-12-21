@@ -17,7 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `DbPoolConfig::from_env` (default: one connection, as before). The
   `lease_db` middleware leases the least busy connection for each request and
   provides it as `Extension(Arc<Surreal<C>>)`, so `SessionContext` is
-  unchanged. On SurrealDB 4.1 one WebSocket connection caps an app at about
+  unchanged. `DbPool::with_first` adopts a connection the app already opened
+  as the pool's first. On SurrealDB 4.1 one WebSocket connection caps an app at about
   12k queries a second; a few pooled connections lift that.
 
 ### Changed

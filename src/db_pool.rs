@@ -510,6 +510,9 @@ async fn check_health<C: Connection>(inner: &Arc<Inner<C>>) {
         let suspect = slot.suspect.swap(false, Ordering::AcqRel);
         if healthy {
             slot.failures.store(0, Ordering::Relaxed);
+            // It may have been given up on while the database was down, and
+            // reconnected since: without this it would never be leased again.
+            slot.dead.store(false, Ordering::Release);
             continue;
         }
         let failures = slot.failures.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1024,6 +1027,20 @@ mod tests {
                 "{path}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dead_connection_that_answers_again_is_leased_again() -> anyhow::Result<()> {
+        let pool = DbPool::connect(config(2, 2), mem).await?;
+        // Its replacement could not open (the database was down), and then the
+        // SDK reconnected by itself.
+        let slot = Arc::clone(&pool.inner.slots.read().unwrap()[0]);
+        slot.dead.store(true, Ordering::Release);
+        slot.failures.store(FAILURES_TO_REPLACE, Ordering::Release);
+        check_health(&pool.inner).await;
+        let held: Vec<_> = (0..4).map(|_| pool.lease()).collect();
+        assert!(held.iter().any(|lease| Arc::ptr_eq(&lease.slot, &slot)));
         Ok(())
     }
 }

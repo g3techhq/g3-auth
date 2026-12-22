@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A `DbPool` connection marked dead that starts answering again (the SDK
+  reconnected after the database came back) is leased again. It was skipped
+  until the app restarted, leaving the pool one connection short.
+
 ## [0.8.1] - 2026-12-21
 
 ### Added

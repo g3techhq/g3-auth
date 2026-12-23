@@ -1,16 +1,16 @@
-use std::{fmt, marker::PhantomData, sync::Arc};
+use std::{fmt, marker::PhantomData, ops::Deref, sync::Arc};
 
 use async_trait::async_trait;
 use axum::{
     extract::FromRequestParts,
-    http::{StatusCode, request::Parts},
+    http::{Extensions, StatusCode, request::Parts},
 };
 use axum_session_auth::Authentication;
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::{RecordId, SurrealValue, ToSql};
 
 use super::{DbPool, SurrealSessionPool};
-use crate::traced::Traced;
+use crate::{session_layer::Moves, traced::Traced};
 
 /// Describes where an app keeps its accounts, so [`SessionUser`] can load
 /// one. Implement it on a marker type:
@@ -161,6 +161,96 @@ where
 pub type AuthSession<U, C> =
     axum_session_auth::AuthSession<SessionUser<U>, String, SurrealSessionPool<C>, DbPool<C>>;
 
+/// axum_session_auth's default session key for the signed-in account.
+pub(crate) const USER_KEY: &str = "user_auth_session_id";
+
+/// A request's [`AuthSession`], for signing in and out.
+///
+/// Under [`SessionLayer`](crate::SessionLayer) the session moves to its new id
+/// with this request's answer and no other's. Under
+/// `axum_session::SessionLayer`, any request of the same browser that ends at
+/// that moment can make the move, and take the signed-in session with it.
+///
+/// Works with axum_session_auth's default session key, so not with
+/// `AuthConfig::with_session_id`.
+pub struct RequestSession<U: AuthUser, C: Connection> {
+    auth: AuthSession<U, C>,
+    moves: Option<Moves>,
+}
+
+impl<U: AuthUser, C: Connection> RequestSession<U, C> {
+    pub(crate) fn from_extensions(extensions: &Extensions) -> Option<Self> {
+        Some(Self {
+            auth: extensions.get::<AuthSession<U, C>>()?.clone(),
+            moves: extensions.get::<Moves>().cloned(),
+        })
+    }
+
+    /// Signs `user_id` in on this session, under a new session id.
+    pub fn login_user(&self, user_id: String) {
+        self.auth.session.set(USER_KEY, user_id);
+        self.move_session();
+    }
+
+    /// Signs out, under a new session id.
+    pub fn logout_user(&self) {
+        self.auth.session.remove(USER_KEY);
+        self.move_session();
+    }
+
+    /// The id must not survive a sign-in: whoever planted or read the old one
+    /// would share the session.
+    fn move_session(&self) {
+        match &self.moves {
+            Some(moves) => {
+                let session = self.auth.session.clone();
+                moves.ask(move |can_move| {
+                    if can_move {
+                        session.renew();
+                    } else {
+                        // Signed in under the old id would be worse.
+                        session.clear();
+                    }
+                });
+            }
+            None => self.auth.session.renew(),
+        }
+    }
+}
+
+impl<U: AuthUser, C: Connection> Clone for RequestSession<U, C> {
+    fn clone(&self) -> Self {
+        Self {
+            auth: self.auth.clone(),
+            moves: self.moves.clone(),
+        }
+    }
+}
+
+impl<U: AuthUser, C: Connection> Deref for RequestSession<U, C> {
+    type Target = AuthSession<U, C>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.auth
+    }
+}
+
+impl<S, U, C> FromRequestParts<S> for RequestSession<U, C>
+where
+    S: Send + Sync,
+    U: AuthUser,
+    C: Connection,
+{
+    type Rejection = (StatusCode, &'static str);
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Self::from_extensions(&parts.extensions).ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Auth session missing. Is `AuthSessionLayer` installed?",
+        ))
+    }
+}
+
 /// The layer that resolves [`AuthSession`], with the database handle it
 /// loads users from.
 pub type AuthSessionLayer<U, C> =
@@ -180,8 +270,8 @@ pub type AuthSessionLayer<U, C> =
 pub struct SessionContext<U: AuthUser, C: Connection> {
     /// The shared database handle.
     pub db: Arc<Surreal<C>>,
-    /// The raw auth session, for `login_user` and `logout_user`.
-    pub auth_session: AuthSession<U, C>,
+    /// The request's session, for `login_user` and `logout_user`.
+    pub auth_session: RequestSession<U, C>,
     /// The signed-in user, or [`SessionUser::anonymous`].
     pub session_user: SessionUser<U>,
 }
@@ -198,7 +288,7 @@ where
     // look like the server fault it is.
     type Rejection = (StatusCode, &'static str);
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let db = parts
             .extensions
             .get::<Arc<Surreal<C>>>()
@@ -207,14 +297,7 @@ where
                 "Database missing. Is `Extension(Arc<Surreal<_>>)` on the router?",
             ))?
             .clone();
-        let auth_session = parts
-            .extensions
-            .get::<AuthSession<U, C>>()
-            .ok_or((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Auth session missing. Is `AuthSessionLayer` installed?",
-            ))?
-            .clone();
+        let auth_session = RequestSession::from_request_parts(parts, state).await?;
         let session_user = auth_session.current_user.clone().unwrap_or_default();
 
         Ok(Self {

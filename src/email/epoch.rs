@@ -17,7 +17,9 @@ use axum::{
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::RecordId;
 
-use crate::{AuthSession, AuthUser, is_static_asset, traced::Traced};
+use crate::{
+    AuthSession, AuthUser, RequestSession, is_static_asset, traced::Traced, user::USER_KEY,
+};
 
 /// The epoch a session signed in under. Missing means 0, so sessions from
 /// before an app adopted this stay signed in until the first reset.
@@ -28,21 +30,14 @@ pub(crate) const EPOCH_KEY: &str = "credential_epoch";
 /// with a newer one a reset made in the meantime.
 const EPOCH_USER_KEY: &str = "credential_epoch_user";
 
-/// axum_session_auth's default key for the signed-in account. The
-/// middleware reads it after the handler, when a sign-in may have changed it.
-const USER_KEY: &str = "user_auth_session_id";
-
 /// Signs `user_key` in on a new session id, keeps it across browser
 /// restarts, and stamps the epoch its credential was checked under.
 pub(crate) fn start_session<U: AuthUser, C: Connection>(
-    auth_session: &AuthSession<U, C>,
+    auth_session: &RequestSession<U, C>,
     user_key: String,
     epoch: i64,
 ) {
     auth_session.login_user(user_key.clone());
-    // `login_user` renews in axum_session_auth 0.20; renewing here as well
-    // keeps a planted session id from surviving sign-in regardless.
-    auth_session.session.renew();
     auth_session.remember_user(true);
     auth_session.session.set(EPOCH_KEY, epoch);
     auth_session.session.set(EPOCH_USER_KEY, user_key);
@@ -80,7 +75,7 @@ async fn current_epoch<U: AuthUser, C: Connection>(
 /// using `AuthConfig::with_session_id` cannot use it yet.
 pub async fn enforce_credential_epoch<U: AuthUser, C: Connection>(
     State(db): State<Arc<Surreal<C>>>,
-    auth: AuthSession<U, C>,
+    auth: RequestSession<U, C>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -113,7 +108,7 @@ pub async fn enforce_credential_epoch<U: AuthUser, C: Connection>(
 
         if current != Some(stamped) {
             auth.logout_user();
-            let mut signed_out = auth.clone();
+            let mut signed_out = (*auth).clone();
             signed_out.current_user = None;
             signed_out.id = String::new();
             request.extensions_mut().insert(signed_out);

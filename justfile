@@ -41,6 +41,9 @@ lint-strict:
 
 test:
     cargo nextest run --features "server google apple rate-limit email"
+    # The session client, then without the debug build's certificate exception.
+    cargo nextest run --features desktop native_jar
+    cargo nextest run --features desktop native_jar --config "profile.test.package.g3-auth.debug-assertions=false"
     cargo nextest run --manifest-path macros/Cargo.toml --no-tests pass
     cargo test --doc --features "server google apple rate-limit email"
     cargo test --doc --manifest-path macros/Cargo.toml

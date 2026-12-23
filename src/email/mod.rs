@@ -18,9 +18,14 @@
 //!
 //! `email` is stored [normalized](crate::credentials::normalize_email). Load
 //! [`ACCOUNT_TOKEN_SCHEMA`](crate::ACCOUNT_TOKEN_SCHEMA) beside the sessions
-//! schema. An app adopting this with existing password accounts marks them
-//! verified once (`UPDATE user SET email_verified = true WHERE password_hash
-//! != NONE`) so they are not locked out.
+//! schema.
+//!
+//! An app adopting this with existing password accounts leaves them
+//! unconfirmed. Nobody is locked out: the next [`sign_in`] sends each a link,
+//! so mail has to work before the release. Do not mark them confirmed. Nobody
+//! proved those addresses, and one that someone else typed in would keep its
+//! owner out of Google and Apple sign-in, because
+//! [`release_unconfirmed_email`] never touches a confirmed account.
 //!
 //! # The flows
 //!
@@ -75,11 +80,13 @@ use surrealdb_types::{RecordId, SurrealValue, Table, ToSql};
 use url::Url;
 
 pub use epoch::enforce_credential_epoch;
+#[cfg(test)]
+pub(crate) use epoch::start_session;
 pub use mailer::{Mailer, MailerError, OutgoingEmail, SentEmail};
 pub use tokens::TokenKind;
 
 use crate::{
-    AuthSession, AuthUser,
+    AuthUser, RequestSession,
     credentials::{
         EMAIL_NOT_VERIFIED, INVALID_CREDENTIALS, INVALID_EMAIL, INVALID_LINK,
         PASSWORDS_DO_NOT_MATCH, normalize_email, validate_email, validate_password,
@@ -317,7 +324,7 @@ async fn send_link<C: Connection>(
 /// [`Unverified`](AccountEmailError::Unverified); a database or mail fault.
 pub async fn sign_in<U: AuthUser, C: Connection>(
     db: &Surreal<C>,
-    auth_session: &AuthSession<U, C>,
+    auth_session: &RequestSession<U, C>,
     config: &AccountEmail,
     email: &str,
     password: &str,
@@ -419,7 +426,7 @@ pub async fn request_password_reset<U: AuthUser, C: Connection>(
 /// [`InvalidLink`](AccountEmailError::InvalidLink), or a database fault.
 pub async fn verify_email<U: AuthUser, C: Connection>(
     db: &Surreal<C>,
-    auth_session: &AuthSession<U, C>,
+    auth_session: &RequestSession<U, C>,
     token: &str,
 ) -> Result<String, AccountEmailError> {
     let redeemed = tokens::redeem(db, token, TokenKind::Verify, None)
@@ -514,7 +521,7 @@ pub async fn reset_link_is_live<C: Connection>(
 /// changed by then.
 pub async fn reset_password<U: AuthUser, C: Connection>(
     db: &Surreal<C>,
-    auth_session: &AuthSession<U, C>,
+    auth_session: &RequestSession<U, C>,
     config: &AccountEmail,
     token: &str,
     password: &str,

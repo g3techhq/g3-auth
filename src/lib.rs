@@ -83,6 +83,10 @@
 //!     .layer(SessionLayer::new(session_store))
 //! ```
 //!
+//! [`SessionLayer`] is this crate's, not `axum_session::SessionLayer`: it
+//! keeps a sign-in or sign-out whole while other requests of the same browser
+//! are in flight, within one server process.
+//!
 //! # Connection pool
 //!
 //! [`DbPool`] keeps `SURREALDB_POOL_MIN` connections open (default 1) and
@@ -167,6 +171,9 @@ pub mod record_id;
 mod routes;
 
 #[cfg(feature = "server")]
+mod session_layer;
+
+#[cfg(feature = "server")]
 mod session_store;
 
 #[cfg(all(feature = "server", any(feature = "google", feature = "apple")))]
@@ -195,6 +202,9 @@ pub use record_id::client::{RecordId, RecordIdKey, Table};
 pub use routes::PublicRoutes;
 
 #[cfg(feature = "server")]
+pub use session_layer::SessionLayer;
+
+#[cfg(feature = "server")]
 pub use session_store::SurrealSessionPool;
 
 #[cfg(all(feature = "server", any(feature = "google", feature = "apple")))]
@@ -204,7 +214,9 @@ pub use sign_in::SignInContext;
 pub use surrealdb_types::{RecordId, RecordIdKey, Table};
 
 #[cfg(feature = "server")]
-pub use user::{AuthSession, AuthSessionLayer, AuthUser, SessionContext, SessionUser};
+pub use user::{
+    AuthSession, AuthSessionLayer, AuthUser, RequestSession, SessionContext, SessionUser,
+};
 
 /// The `apple_challenge` table [`apple::apple_router`] keeps each sign-in
 /// attempt in. Load it with [`SESSIONS_SCHEMA`].
@@ -234,6 +246,9 @@ pub const SESSIONS_SCHEMA: &str = include_str!("sessions.surql");
 
 #[cfg(all(test, feature = "server"))]
 mod db_tests;
+
+#[cfg(all(test, feature = "server"))]
+mod session_overlap_tests;
 
 pub use g3_auth_macros::public;
 

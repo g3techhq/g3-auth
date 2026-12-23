@@ -22,6 +22,8 @@ use dioxus::fullstack::http::HeaderValue;
 use dioxus::fullstack::reqwest::{self, Url, cookie::CookieStore as ReqwestCookieStore};
 use serde::{Deserialize, Serialize};
 
+mod tls;
+
 #[cfg(feature = "mobile")]
 mod vault_file;
 
@@ -227,10 +229,7 @@ pub(crate) fn init() {
     let client = reqwest::Client::builder()
         .cookie_store(true)
         .cookie_provider(jar.clone())
-        // As dioxus-cookie did, for development servers' self-signed
-        // certificates (mkcert). TODO: check certificates in release builds,
-        // once Android's root store is confirmed on a device.
-        .danger_accept_invalid_certs(true)
+        .tls_backend_preconfigured(tls::config())
         .build()
         .expect("the session client builds");
     let _ = dioxus::fullstack::GLOBAL_REQUEST_CLIENT.set(client);

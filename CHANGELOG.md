@@ -6,8 +6,52 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Phone and desktop apps (`mobile`, `desktop`) check the server's TLS
+  certificate. The session client accepted any certificate, in release builds
+  too, so someone on the network path could read passwords and session
+  cookies. Windows, macOS, iOS and Linux use the system's trusted roots;
+  Android uses Mozilla's roots, built into the app, so a server whose
+  certificate comes from a private authority no longer works there. A debug
+  build still accepts any certificate from a development server on the same
+  machine (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, `*.test`, and
+  the Android emulator's `10.0.2.2`).
+
+- **A sign-out could be undone.** Use `g3_auth::SessionLayer` in place of
+  `axum_session::SessionLayer`; an app that keeps the old one is not fixed.
+  While one request signed out or switched accounts, another of the same
+  browser that was still reading the session from the database, as after a
+  restart, put its older copy back. The old session id stayed signed in.
+- With the same layer, only a sign-in's own answer carries the new session. A
+  request that used the old session id and ended while the sign-in was being
+  answered could be given the signed-in session.
+
+### Added
+
+- `SessionLayer`, over the same `SessionStore`. Change the import in the app's
+  router; nothing else moves. Requests wait for each other only while their own
+  session is read from the database, or is moved by a sign-in or sign-out. After
+  ten seconds they answer 503 with `Retry-After: 5`, and a sign-in or sign-out
+  that waited that long leaves the session signed out.
+- `RequestSession`, which `SessionContext::auth_session` now is. It derefs to
+  `AuthSession`.
+
+### Changed
+
+- **Breaking:** `email::sign_in`, `email::verify_email` and
+  `email::reset_password` take a `&RequestSession`. Passing the
+  `auth_session` of a `SessionContext` compiles as before.
+- The guide no longer tells apps to mark existing password accounts as
+  confirmed when they adopt email confirmation. They get a link at their next
+  sign-in instead.
+
 ### Fixed
 
+- With `g3_auth::SessionLayer`, a sign-in is no longer lost to another request
+  of the same browser. One that ended during the sign-in could take its
+  session, one that ended later brought the old session id back, and one that
+  was still reading the session replaced it with its copy.
 - A `DbPool` connection marked dead that starts answering again (the SDK
   reconnected after the database came back) is leased again. It was skipped
   until the app restarted, leaving the pool one connection short.

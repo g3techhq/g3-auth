@@ -325,7 +325,7 @@ pinning in a test.
 Setup, innermost layer first:
 
 ```rust
-use g3_auth::{AuthGuard, AuthSessionLayer, AuthUser, DbPool, DbPoolConfig, PublicRoutes, lease_db, require_session};
+use g3_auth::{AuthGuard, AuthSessionLayer, AuthUser, DbPool, DbPoolConfig, PublicRoutes, SessionLayer, lease_db, require_session};
 
 pub enum AppUser {}
 impl AuthUser for AppUser {} // table `user`, name field `display_name`
@@ -370,6 +370,17 @@ their own: `pool.with_request_timeout(&["/api/v1/import_csv"], Duration::ZERO)`
 Sessions live in SurrealDB through `SurrealSessionPool`; load
 `g3_auth::SESSIONS_SCHEMA` for its table. Mark the session cookie `Secure` in
 production: `SessionConfig::default().with_secure(!cfg!(debug_assertions))`.
+
+Use `g3_auth::SessionLayer`, not `axum_session::SessionLayer`: without it, a
+request of the same browser that overlaps a sign-in or sign-out can undo it.
+The layer covers one server process. **With several servers on one database, a
+sign-out does not reach the others at once.** Each keeps a copy of every session
+it has served and drops it after an hour without requests for that session, so
+until then the old session id still signs in there. A password reset and an
+account deletion do reach them, because the account is read on every request
+(`enforce_credential_epoch`, and `AuthConfig::set_cache(false)`).
+`SessionConfig::with_memory_lifetime` shortens the hour; zero reads the session
+from the database for every request.
 
 The derive matches request paths against the marked routes' own patterns and
 never parses a path into the enum: a catch-all

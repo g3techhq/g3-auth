@@ -22,8 +22,12 @@ g3-auth-macros = { version = "0.1.0", path = "macros" }
 
 # server: sessions, the signed-in user and the guard.
 axum = { version = "0.8.9", default-features = false, features = ["form", "json", "matched-path", "query"], optional = true }
-axum_session = { version = "0.20.1", optional = true }
+# `advanced` tells whether a session is in memory (`SessionStore::verify`).
+axum_session = { version = "0.20.1", features = ["advanced"], optional = true }
 axum_session_auth = { version = "0.20.0", optional = true }
+# The traits `SessionLayer` implements; axum uses the same ones.
+tower-layer = { version = "0.3", optional = true }
+tower-service = { version = "0.3", optional = true }
 async-trait = { version = "0.1.88", optional = true }
 anyhow = { version = "1.0.98", optional = true }
 chrono = { version = "0.4.39", default-features = false, features = ["clock"], optional = true }
@@ -102,6 +106,15 @@ android-keyring = { version = "0.2", optional = true }
 # neither; this only adds them to that same client.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest_v013 = { package = "reqwest", version = "0.13", default-features = false, features = ["form", "query"], optional = true }
+# mobile and desktop: how the session client checks the server's certificate
+# (`native_jar/tls.rs`). fullstack's client already brings these crates, and
+# turns on their crypto provider.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
+# Not on Android, where it cannot run (see `native_jar/tls.rs`).
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+rustls-platform-verifier = { version = "0.7", optional = true }
 
 [features]
 default = []
@@ -126,7 +139,7 @@ mobile = ["native-jar", "dep:aes-gcm", "dep:dirs", "dep:rand", "dep:sha2", "dep:
 # Enable in the app's `desktop` feature: the OS keyring.
 desktop = ["native-jar"]
 # What `mobile` and `desktop` share; not for apps.
-native-jar = ["dep:dioxus", "dep:cookie_store", "dep:keyring", "dep:serde", "dep:serde_json"]
+native-jar = ["dep:dioxus", "dep:cookie_store", "dep:keyring", "dep:serde", "dep:serde_json", "dep:rustls", "dep:webpki-roots", "dep:rustls-platform-verifier"]
 # The Google button (`google::GoogleSignIn`) on every platform, and with
 # `server` the callback router (`google::google_router`).
 google = ["dep:dioxus", "dep:dioxus-timers", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:google-oauth", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]
@@ -141,6 +154,8 @@ server = [
     "dep:axum",
     "dep:axum_session",
     "dep:axum_session_auth",
+    "dep:tower-layer",
+    "dep:tower-service",
     "dep:async-trait",
     "dep:anyhow",
     "dep:chrono",
@@ -159,7 +174,7 @@ server = [
 # `server` and `router`: the integration tests expand real server functions
 # and a real `Routable` enum.
 dioxus = { version = "=0.8.0-alpha.4", features = ["fullstack", "server", "router"] }
-tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 # An in-memory database for the session store and user loading tests.
 surrealdb = { version = "=4.1.2", default-features = false, features = ["kv-mem"] }
@@ -167,6 +182,8 @@ surrealdb = { version = "=4.1.2", default-features = false, features = ["kv-mem"
 # with, CBOR is fullstack's hydration data.
 serde_json = "1"
 ciborium = "0.2"
+# A self-signed certificate for the session client's tests.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 uuid = "1"
 
 # surrealdb-core is most of the database engine, and its debug info runs past

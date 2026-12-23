@@ -19,7 +19,7 @@ use serde::Deserialize;
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::SurrealValue;
 
-use crate::{AuthSession, AuthUser, SessionUser, traced::Traced};
+use crate::{AuthUser, RequestSession, SessionUser, traced::Traced};
 
 /// What a provider sign-in knows about the visitor besides the provider's
 /// identity.
@@ -57,16 +57,12 @@ impl SignInContext {
 ///
 /// A native client's callback carries the session it already had (a guest's,
 /// or one planted before sign-in), so keeping that id would let whoever knows
-/// it share the signed-in session. `login_user` renews the id in
-/// axum_session_auth 0.20; renewing here as well keeps that guarantee from
-/// resting on an upstream detail. Renewing twice is the same as once: it only
-/// flags the session, and the session layer swaps the id after the handler.
+/// it share the signed-in session.
 pub(crate) fn start_session<U: AuthUser, C: Connection>(
-    auth_session: &AuthSession<U, C>,
+    auth_session: &RequestSession<U, C>,
     user_id: String,
 ) {
     auth_session.login_user(user_id);
-    auth_session.session.renew();
     auth_session.remember_user(true);
 }
 

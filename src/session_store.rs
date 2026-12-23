@@ -97,6 +97,9 @@ where
 {
     pool: DbPool<C>,
     account_tracking: Option<AccountTracking>,
+    /// Holds the first session read, with its copy already in hand.
+    #[cfg(test)]
+    pub(crate) hold_load: Option<crate::session_overlap_tests::Once>,
 }
 
 impl<C> SurrealSessionPool<C>
@@ -110,6 +113,8 @@ where
         Self {
             pool: pool.into(),
             account_tracking: None,
+            #[cfg(test)]
+            hold_load: None,
         }
     }
 
@@ -279,6 +284,8 @@ impl<C: Connection> Clone for SurrealSessionPool<C> {
         Self {
             pool: self.pool.clone(),
             account_tracking: self.account_tracking,
+            #[cfg(test)]
+            hold_load: self.hold_load.clone(),
         }
     }
 }
@@ -406,6 +413,11 @@ where
             .traced("auth.session.load")
             .await
             .map_err(|error| DatabaseError::GenericSelectError(error.to_string()))?;
+
+        #[cfg(test)]
+        if let Some(hold) = &self.hold_load {
+            hold.pass().await;
+        }
 
         response
             .take::<Option<String>>(0)

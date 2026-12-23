@@ -747,10 +747,11 @@ mod tests {
     }
 
     /// Waits until no connection is being opened, so the next lease sees the
-    /// pool it grew (a fixed sleep raced with slow opens under parallel tests).
+    /// pool it grew (a fixed sleep raced with slow opens under parallel tests, and
+    /// so did 2 seconds on a busy machine). The deadline only ends a hung test.
     async fn grown(pool: &DbPool<Db>) {
         tokio::task::yield_now().await;
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while pool.inner.growing.load(Ordering::Acquire) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }

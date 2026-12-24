@@ -19,6 +19,9 @@ const ALLOWED: bool = cfg!(debug_assertions);
 
 fn key() -> Option<[u8; 32]> {
     let data = dirs::data_local_dir()?;
+    // Every install moves an iOS app to a new container folder, so only the part inside it counts.
+    #[cfg(target_os = "ios")]
+    let data = data.strip_prefix(dirs::home_dir()?).ok()?;
     let mut hasher = Sha256::new();
     hasher.update(b"dioxus-cookie-vault-v2");
     hasher.update(data.to_string_lossy().as_bytes());

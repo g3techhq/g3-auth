@@ -48,6 +48,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A debug build on the iOS simulator stays signed in when the app is installed
+  again. Each install has a new container folder, and the key of the session
+  file was made from the whole path.
 - With `g3_auth::SessionLayer`, a sign-in is no longer lost to another request
   of the same browser. One that ended during the sign-in could take its
   session, one that ended later brought the old session id back, and one that

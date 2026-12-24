@@ -12,7 +12,8 @@
 //! [dioxus-cookie](https://github.com/rapporian/dioxus-cookie), whose license
 //! is in `LICENSE-dioxus-cookie` beside this file. The keyring entry and the
 //! vault file keep dioxus-cookie's names, so an app that used it keeps its
-//! signed-in session.
+//! signed-in session. On a desktop, where one keyring serves every app of a
+//! user, the entry also has the app's name: see [`saved_vault`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -27,7 +28,8 @@ mod tls;
 #[cfg(feature = "mobile")]
 mod vault_file;
 
-/// dioxus-cookie's keyring entry.
+/// dioxus-cookie's keyring entry. A phone gives each app a keyring of its own;
+/// a desktop app adds its name (see [`service`]).
 const SERVICE: &str = "com.dioxus-cookie.vault";
 const KEY: &str = "cookie_vault_v3";
 
@@ -56,11 +58,13 @@ static JAR: OnceLock<Arc<Jar>> = OnceLock::new();
 impl Jar {
     #[cfg(not(feature = "mobile"))]
     fn load() -> Arc<Self> {
-        let vault = keyring::Entry::new(SERVICE, KEY)
-            .ok()
-            .and_then(|entry| entry.get_password().ok())
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
+        let vault = saved_vault(
+            &service(),
+            |service| keyring::Entry::new(service, KEY)?.get_password(),
+            |service, json| keyring::Entry::new(service, KEY)?.set_password(json),
+        )
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
         Arc::new(Self {
             vault: RwLock::new(vault),
         })
@@ -137,7 +141,7 @@ impl Jar {
                 .ok_or_else(|| "The session file could not be written.".to_string());
         }
 
-        let saved = keyring::Entry::new(SERVICE, KEY)
+        let saved = keyring::Entry::new(&service(), KEY)
             .and_then(|entry| entry.set_password(&json))
             .map_err(|error| error.to_string());
         #[cfg(feature = "mobile")]
@@ -214,6 +218,59 @@ impl ReqwestCookieStore for Jar {
     }
 }
 
+/// The service this app's keyring entry is filed under.
+#[cfg(feature = "mobile")]
+fn service() -> String {
+    SERVICE.to_string()
+}
+
+#[cfg(not(feature = "mobile"))]
+fn service() -> String {
+    service_of(std::env::current_exe().ok().as_deref())
+}
+
+/// The service of the desktop app whose executable is `exe`.
+#[cfg(any(not(feature = "mobile"), test))]
+fn service_of(exe: Option<&std::path::Path>) -> String {
+    match exe.and_then(|exe| exe.file_stem()) {
+        Some(app) => format!("{SERVICE}.{}", app.to_string_lossy().to_lowercase()),
+        None => SERVICE.to_string(),
+    }
+}
+
+/// The vault saved for a desktop app, as JSON.
+///
+/// Every desktop app used to file its vault under [`SERVICE`] alone. An app
+/// writes its vault whole, so signing in to one could sign the user out of the
+/// others, and macOS asked for a password before the second app could read what
+/// the first had written: before its window opened, at every launch.
+///
+/// The first launch without an entry of its own takes the shared one over
+/// (macOS may ask, once), since a guest's account is lost with its session. It
+/// writes its own entry whatever it found, and never looks at the shared one
+/// again. That one stays, for apps that have not been updated.
+#[cfg(any(not(feature = "mobile"), test))]
+fn saved_vault(
+    service: &str,
+    read: impl Fn(&str) -> keyring::Result<String>,
+    write: impl FnOnce(&str, &str) -> keyring::Result<()>,
+) -> Option<String> {
+    match read(service) {
+        Ok(json) => return Some(json),
+        Err(keyring::Error::NoEntry) => {}
+        // Locked, or refused: nothing is known about the entry.
+        Err(_) => return None,
+    }
+    let shared = read(SERVICE).ok();
+    let own = match &shared {
+        Some(json) => json.clone(),
+        None => serde_json::to_string(&Vault::default()).ok()?,
+    };
+    // A failed write is tried again with the next cookie.
+    let _ = write(service, &own);
+    shared
+}
+
 /// Installs the saved jar as fullstack's request client. Before launch.
 pub(crate) fn init() {
     #[cfg(feature = "mobile")]
@@ -283,7 +340,8 @@ fn cookie_name(header: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::cookie_name;
+    use super::{SERVICE, cookie_name, saved_vault, service_of};
+    use std::{cell::RefCell, collections::HashMap, path::Path};
 
     #[test]
     fn a_set_cookie_header_names_its_cookie() {
@@ -293,5 +351,58 @@ mod tests {
         );
         assert_eq!(cookie_name(" store = x").as_deref(), Some("store"));
         assert_eq!(cookie_name("no-value"), None);
+    }
+
+    #[test]
+    fn a_desktop_apps_entry_has_the_apps_name() {
+        let service = |exe: &str| service_of(Some(Path::new(exe)));
+        assert_eq!(
+            service("/Applications/Tawny.app/Contents/MacOS/tawny"),
+            "com.dioxus-cookie.vault.tawny"
+        );
+        assert_ne!(service("/opt/Tawny.exe"), service("/opt/keyscribe.exe"));
+        assert_eq!(service_of(None), SERVICE);
+    }
+
+    /// Launches the app called `service` on a keyring holding `entries`, and
+    /// answers with the vault it read.
+    fn launch(entries: &RefCell<HashMap<String, String>>, service: &str) -> Option<String> {
+        saved_vault(
+            service,
+            |service| {
+                let entry = entries.borrow().get(service).cloned();
+                entry.ok_or(keyring::Error::NoEntry)
+            },
+            |service, json| {
+                entries.borrow_mut().insert(service.into(), json.into());
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
+    fn a_desktop_app_takes_the_shared_vault_over_once() {
+        let entries = RefCell::new(HashMap::from([(SERVICE.to_string(), "old".to_string())]));
+        assert_eq!(launch(&entries, "one").as_deref(), Some("old"));
+
+        // Its own from now on, whatever another app writes to the shared one.
+        entries.borrow_mut().insert(SERVICE.into(), "other".into());
+        assert_eq!(launch(&entries, "one").as_deref(), Some("old"));
+        assert_eq!(launch(&entries, "two").as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn a_new_desktop_app_looks_for_the_shared_vault_only_once() {
+        let entries = RefCell::default();
+        assert_eq!(launch(&entries, "one"), None);
+        entries.borrow_mut().insert(SERVICE.into(), "other".into());
+        assert_ne!(launch(&entries, "one").as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn a_locked_keyring_is_left_alone() {
+        let locked = || keyring::Error::NoStorageAccess("locked".into());
+        let vault = saved_vault("one", |_| Err(locked()), |_, _| panic!("wrote an entry"));
+        assert_eq!(vault, None);
     }
 }

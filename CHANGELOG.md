@@ -48,6 +48,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Each desktop app (`desktop`) keeps its session in a keyring entry of its own.
+  All of them shared one, so signing in to one app could sign the user out of
+  the others, and macOS asked for a password at every launch of the second app,
+  before its window opened. The first launch takes the shared entry over, and
+  macOS may ask for the password that once.
 - A debug build on the iOS simulator stays signed in when the app is installed
   again. Each install has a new container folder, and the key of the session
   file was made from the whole path.

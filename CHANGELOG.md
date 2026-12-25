@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-25
+
 ### Security
 
 - Phone and desktop apps (`mobile`, `desktop`) check the server's TLS
@@ -39,6 +41,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking:** the sign-in buttons are built on g3-ui 0.10. An app changes its
+  g3-ui requirement at the same time, or it builds two copies of g3-ui.
 - **Breaking:** `email::sign_in`, `email::verify_email` and
   `email::reset_password` take a `&RequestSession`. Passing the
   `auth_session` of a `SessionContext` compiles as before.

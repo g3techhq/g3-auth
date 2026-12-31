@@ -1,6 +1,6 @@
 [package]
 name = "g3-auth"
-version = "0.9.0"
+version = "0.10.0"
 
 edition = "2024"
 rust-version = "1.95"
@@ -42,7 +42,7 @@ surrealdb-types-derive = { version = "=4.1.2", optional = true }
 
 # email: Resend through its official SDK; SMTP remains available for other
 # providers. `aws-lc-rs` because SurrealDB already turns it on in the same graph.
-lettre = { version = "0.11.23", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"], optional = true }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"], optional = true }
 resend-rs = { version = "0.36.1", default-features = false, features = ["rustls-tls"], optional = true }
 tokio = { version = "1.42.0", default-features = false, features = ["time", "rt", "sync", "macros"], optional = true }
 tracing = { version = "0.1", optional = true }
@@ -119,7 +119,8 @@ rustls-platform-verifier = { version = "0.7", optional = true }
 [features]
 default = []
 # Rate limits for sign-in, sign-up and code endpoints (`rate_limit::RateLimits`).
-rate-limit = ["server", "dep:governor", "dep:serde_json"]
+# On its own it brings neither Dioxus nor SurrealDB, for a server without accounts.
+rate-limit = ["dep:axum", "dep:governor", "dep:serde_json"]
 # The Apple button (`apple::AppleSignIn`) on the web and iOS, and with
 # `server` the routes behind it (`apple::apple_router`).
 apple = ["dep:dioxus", "dep:dioxus-timers", "dep:g3-ui", "dep:serde", "dep:serde_json", "dep:jsonwebtoken", "dep:reqwest", "dep:sha2", "dep:hex", "dep:g3-native-plugins", "dep:tokio", "dep:reqwest_v013"]

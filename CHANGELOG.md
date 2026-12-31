@@ -6,6 +6,79 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-31
+
+**Before a server gets this version**, set `CLIENT_IP_HEADER` there if its limits
+count by address (`RateLimits::client_ip_header_from_env`). See Changed.
+
+### Security
+
+- `email` needs lettre 0.11.26, which fixes eleven advisories, among them forged
+  replies before STARTTLS (RUSTSEC-2026-0560 to 0565, 0665 to 0669).
+- `KeyBy::ClientIp` counts an IPv6 address as its /64, and a /48 may send ten
+  times as much. One household or server has a /64 to itself, so any limit by
+  address could be passed by changing address.
+- A request that one of its client's own limits refuses no longer counts against
+  a `KeyBy::Global` limit, so one address cannot use up what everybody shares.
+  That needs the address header: without it, made-up session cookies still can.
+- `SessionLayer` takes the session cookie out of any answer marked `public`.
+
+### Changed
+
+- **Breaking:** `SessionLayer::with_cookie_name` is gone. The layer reads the
+  names from the store's `SessionConfig`.
+- **Breaking:** the `rate-limit` feature no longer turns `server` on. An app that
+  has only `g3-auth/rate-limit` in its server feature adds `g3-auth/server`.
+- **Breaking:** the web's `GoogleSignIn` is a button of ours that matches
+  `AppleSignIn`, not the one Google's script draws. That one took its language
+  from the visitor's IP address (a VPN could make it Russian), came in a few
+  fixed looks at most 400 pixels wide, and vanished where a content blocker
+  stops Google's script.
+  - `GOOGLE_SCHEMA` has to be loaded: without a nonce from the server the web
+    button cannot sign in.
+  - `GoogleCallback`'s `credential` is an `Option`, beside the `state` and
+    `error` Google posts.
+  - `csrf::DoubleSubmit::GOOGLE` compares the `google_state` cookie with
+    `state`.
+- Both buttons show the provider's logo beside the label, not at the button's
+  edge.
+- `SessionLayer`: an ordinary answer under `/api/` no longer carries the session
+  cookie. One that was long under way could bring back an account that had since
+  signed out. Apps kept lists of their own routes against that, and a route
+  missing from a list (`delete_account`, `apple_signin_handoff`) left the browser
+  with a session that was gone. The layer knows which requests signed someone in
+  or out, so an app can delete its list and filter.
+- `SessionLayer` renews a signed-in session's cookie once a week on an API
+  answer. An installed app loads no pages from the server, so with such a list it
+  was signed out 100 days after its sign-in, and a guest lost their data.
+- `SessionLayer` marks an answer under `/api/` that has no `Cache-Control` as
+  `private, no-store`.
+- The social buttons are not offered in a hosted desktop app. They opened the
+  system's browser with an address the provider refuses, and nothing came back.
+- Without an address header, signed-out visitors of an installed app now share
+  one bucket of a `KeyBy::ClientIp` limit, since ordinary API answers give no
+  session cookie. A release build says so when it starts.
+- `Limit` paths may be routes: `/apps/{app}/buy` counts every app's page.
+
+### Fixed
+
+- Requests that arrived together for a session that was not in memory waited ten
+  seconds and got a 503, all but the first: right after `delete_account`, for
+  one. Each waited for the turn that it held itself.
+- A sign-in whose client went away at the wrong moment is finished by the
+  client's next request, on an API call too: its answer carries the new session.
+- `GoogleSignIn` and `AppleSignIn` say so when the web sign-in cannot start.
+  They only logged it to the console, so a press seemed to do nothing.
+- An empty client id or Services ID, which an image built without one passes
+  on, disables the button.
+- A browser whose Google sign-in does not finish goes back to the app, where the
+  button says why; it was left on a page with one line of text. That happened
+  with two tabs, on a page from before an update, after Back and choosing again
+  (who is signed in by then goes on to the app), and when another account has the
+  email. No account is ever linked by its email. An app names its pages with
+  `GoogleConfig::sign_in_path` and, where a guest can save their account,
+  `guest_path`. An installed app gets a 409 when the email is taken.
+
 ## [0.9.0] - 2026-12-25
 
 ### Security

@@ -47,6 +47,17 @@ pub(crate) fn phone() -> Option<Phone> {
     return None;
 }
 
+/// Whether this is a page in a desktop app's window. Its address is one on
+/// `127.0.0.1` that no provider returns to, and the provider's page would open in
+/// the system's browser, where the sign-in could not reach the app. So the
+/// buttons are not offered there.
+pub(crate) fn on_a_hosted_desktop() -> bool {
+    #[cfg(all(target_arch = "wasm32", feature = "hosted"))]
+    return dioxus::hosted::platform().is_some() && phone().is_none();
+    #[cfg(not(all(target_arch = "wasm32", feature = "hosted")))]
+    false
+}
+
 /// A request body for [`server_post`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(

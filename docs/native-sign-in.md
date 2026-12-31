@@ -8,7 +8,7 @@ are created by the same code, with the same replay protection.
 
 | | Web | Android | iOS |
 | --- | --- | --- | --- |
-| Google | Google Identity Services button | Credential Manager | **`ASWebAuthenticationSession`, iOS OAuth client, code + PKCE** |
+| Google | OpenID Connect redirect, ID token posted back | Credential Manager | **`ASWebAuthenticationSession`, iOS OAuth client, code + PKCE** |
 | Apple | Apple JS redirect | **Custom Tab + App Link handoff** | `ASAuthorizationController` sheet |
 
 ## Google on iOS

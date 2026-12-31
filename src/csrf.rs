@@ -6,9 +6,9 @@
 //!
 //! Both providers post a signed token from a cross-site page, so the session
 //! cookie (SameSite=Lax) cannot tie the post to the browser that started it.
-//! Instead a cookie and a form field carry the same value (double submit), as
-//! Google's own docs require for `g_csrf_token`; Apple's flow uses the `state`
-//! the page stored in a cookie before leaving. An attacker who tricks a victim
+//! Instead a cookie and a form field carry the same value (double submit): the
+//! `state` the page stored in a cookie before leaving, which the provider posts
+//! back. An attacker who tricks a victim
 //! into posting the attacker's token cannot make the victim's browser hold a
 //! cookie with that value.
 //!
@@ -36,10 +36,10 @@ pub struct DoubleSubmit {
 }
 
 impl DoubleSubmit {
-    /// Google's own: the `g_csrf_token` cookie and form field it sends together.
+    /// The Google button's: the `google_state` cookie it sets, against `state`.
     pub const GOOGLE: DoubleSubmit = DoubleSubmit {
-        cookie: "g_csrf_token",
-        field: "g_csrf_token",
+        cookie: "google_state",
+        field: "state",
     };
 
     /// The Apple button's: the `apple_state` cookie it sets, against `state`.
@@ -151,7 +151,7 @@ mod tests {
         assert!(!DoubleSubmit::GOOGLE.verify(&browser, Some("t")));
         browser.insert(
             header::COOKIE,
-            HeaderValue::from_static("a=1; g_csrf_token=t"),
+            HeaderValue::from_static("a=1; google_state=t"),
         );
         assert!(DoubleSubmit::GOOGLE.verify(&browser, Some("t")));
         assert!(!DoubleSubmit::GOOGLE.verify(&browser, Some("other")));
@@ -188,12 +188,12 @@ mod tests {
     #[test]
     fn parses_cookies_and_form_fields() {
         assert_eq!(
-            cookie_value("a=1; g_csrf_token=xyz; b=2", "g_csrf_token"),
+            cookie_value("a=1; google_state=xyz; b=2", "google_state"),
             Some("xyz")
         );
-        assert_eq!(cookie_value("a=1", "g_csrf_token"), None);
+        assert_eq!(cookie_value("a=1", "google_state"), None);
         assert_eq!(
-            form_value(b"credential=t&g_csrf_token=x%2By", "g_csrf_token").as_deref(),
+            form_value(b"id_token=t&state=x%2By", "state").as_deref(),
             Some("x+y")
         );
     }

@@ -14,15 +14,32 @@
 //! # What a limit keys on
 //!
 //! - [`KeyBy::Global`] is one shared bucket, so rotating cookies or addresses
-//!   cannot reset it. Pair it with client limits to bound total expensive work.
-//! - [`KeyBy::Session`] is the `session` cookie `axum_session` sets on every
-//!   visitor. A new session is a fresh bucket, so this limits a browser, not an
-//!   attacker, who just drops the cookie.
+//!   cannot reset it. Pair it with client limits: a request that its own
+//!   client's limit refuses does not count here, so one client cannot use up
+//!   what everybody shares.
+//! - [`KeyBy::Session`] is the `session` cookie `axum_session` sets. A new
+//!   session is a fresh bucket, so this limits a browser, not an attacker, who
+//!   makes one up. Requests without the cookie share one bucket; for what a
+//!   signed-out visitor may call, use [`KeyBy::ClientIp`].
 //! - [`KeyBy::ClientIp`] is a header naming the visitor's address. It is only as
 //!   trustworthy as whatever sets it: a header like `cf-connecting-ip` is safe
 //!   only when nobody but the proxy that sets it can reach the app, since
 //!   otherwise a client sends its own. With no header configured, or none on the
-//!   request (local development), it falls back to the session.
+//!   request (local development), it falls back to the session. **A server that
+//!   strangers can reach must name one.** Without it, everybody who is signed out
+//!   in an installed app shares one bucket, because only page loads and sign-ins
+//!   give the cookie (see `SessionLayer`): thirty wrong
+//!   passwords an hour, from anyone, keep them all out. And whoever makes a
+//!   cookie up has a bucket of their own. A release build says so when it starts.
+//!
+//!   An IPv6 address counts as its network. One connection or rented server has
+//!   2^64 addresses (a /64), so that is the key; and because a whole /48 costs
+//!   nothing either, everything in one shares ten times the quota.
+//!
+//! # Which requests a limit covers
+//!
+//! Those whose path is in its list, or whose route is: `/apps/{app}/buy` counts
+//! every app's page together.
 //!
 //! The IP is not read from the connection because Dioxus's server loop does not
 //! attach `ConnectInfo`, so `tower_governor`'s peer-address extractors never find
@@ -32,11 +49,11 @@
 //! (`{"message", "code"}`) and a `Retry-After`, so the client reads it as a server
 //! function error and shows the message as written.
 
-use std::{num::NonZeroU32, sync::Arc};
+use std::{net::IpAddr, num::NonZeroU32, sync::Arc};
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -49,6 +66,9 @@ const SESSION_COOKIE: &str = "session";
 /// Keys are kept per visitor; past this many, stale ones are dropped so a flood
 /// of one-off keys cannot grow memory without bound.
 const MAX_TRACKED_KEYS: usize = 50_000;
+
+/// How many /64 networks' worth of requests one IPv6 /48 may send.
+const NETWORKS: u32 = 10;
 
 /// What a [`Limit`] counts requests by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +87,8 @@ pub struct Limit {
     paths: &'static [&'static str],
     key_by: KeyBy,
     limiter: DefaultKeyedRateLimiter<String>,
+    /// The same for a whole IPv6 /48; only a [`KeyBy::ClientIp`] limit uses it.
+    networks: DefaultKeyedRateLimiter<String>,
 }
 
 impl Limit {
@@ -77,7 +99,7 @@ impl Limit {
     ///
     /// If `count` is zero.
     pub fn per_hour(paths: &'static [&'static str], key_by: KeyBy, count: u32) -> Self {
-        Self::new(paths, key_by, Quota::per_hour(non_zero(count)))
+        Self::new(paths, key_by, Quota::per_hour, count)
     }
 
     /// At most `count` requests a minute to `paths` for each key.
@@ -86,15 +108,53 @@ impl Limit {
     ///
     /// If `count` is zero.
     pub fn per_minute(paths: &'static [&'static str], key_by: KeyBy, count: u32) -> Self {
-        Self::new(paths, key_by, Quota::per_minute(non_zero(count)))
+        Self::new(paths, key_by, Quota::per_minute, count)
     }
 
-    fn new(paths: &'static [&'static str], key_by: KeyBy, quota: Quota) -> Self {
+    fn new(
+        paths: &'static [&'static str],
+        key_by: KeyBy,
+        quota: fn(NonZeroU32) -> Quota,
+        count: u32,
+    ) -> Self {
         Self {
             paths,
             key_by,
-            limiter: RateLimiter::keyed(quota),
+            limiter: RateLimiter::keyed(quota(non_zero(count))),
+            networks: RateLimiter::keyed(quota(non_zero(count.saturating_mul(NETWORKS)))),
         }
+    }
+}
+
+/// Counts one request against `key`: `None` when it may proceed, else the
+/// seconds until it may.
+fn count(limiter: &DefaultKeyedRateLimiter<String>, key: &String) -> Option<u64> {
+    let verdict = limiter.check_key(key);
+    if limiter.len() > MAX_TRACKED_KEYS {
+        limiter.retain_recent();
+    }
+    let not_until = verdict.err()?;
+    Some(
+        not_until
+            .wait_time_from(limiter.clock().now())
+            .as_secs()
+            .max(1),
+    )
+}
+
+/// An address as a key, and for IPv6 the wider network it is in.
+fn address_keys(address: &str) -> (String, Option<String>) {
+    let address = address.trim();
+    match address.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V6(ip)) => {
+            let [a, b, c, d, ..] = ip.segments();
+            (
+                format!("ip:{a:x}:{b:x}:{c:x}:{d:x}::/64"),
+                Some(format!("ip:{a:x}:{b:x}:{c:x}::/48")),
+            )
+        }
+        Ok(ip) => (format!("ip:{ip}"), None),
+        Err(_) => (format!("ip:{address}"), None),
     }
 }
 
@@ -147,7 +207,19 @@ impl RateLimits {
 
     /// These limits, shared, as the state [`enforce`] takes.
     pub fn shared(self) -> Arc<RateLimits> {
+        if self.needs_a_header() && !cfg!(debug_assertions) {
+            eprintln!(
+                "g3-auth: no header with the visitor's address is named (CLIENT_IP_HEADER), so \
+                 everybody who is signed out shares one rate limit. Name the one your proxy writes."
+            );
+        }
         Arc::new(self)
+    }
+
+    /// Whether a limit counts by address and nothing says where the address is.
+    fn needs_a_header(&self) -> bool {
+        let by_address = |limit: &Limit| limit.key_by == KeyBy::ClientIp;
+        self.client_ip_header.is_none() && self.limits.iter().any(by_address)
     }
 
     /// Wraps `router` so these limits apply to its requests. Layers wrap only the
@@ -157,53 +229,49 @@ impl RateLimits {
     where
         S: Clone + Send + Sync + 'static,
     {
-        router.layer(axum::middleware::from_fn_with_state(
-            Arc::new(self),
-            enforce,
-        ))
+        router.layer(axum::middleware::from_fn_with_state(self.shared(), enforce))
     }
 
-    fn key(&self, by: KeyBy, headers: &HeaderMap) -> String {
+    /// The key, and for an IPv6 address the key of its wider network.
+    fn key(&self, by: KeyBy, headers: &HeaderMap) -> (String, Option<String>) {
+        let session = || (format!("session:{}", session_key(headers)), None);
         match by {
-            KeyBy::Global => "global".to_string(),
-            KeyBy::Session => format!("session:{}", session_key(headers)),
+            KeyBy::Global => ("global".to_string(), None),
+            KeyBy::Session => session(),
             KeyBy::ClientIp => self
                 .client_ip_header
                 .as_deref()
                 .and_then(|name| headers.get(name))
                 .and_then(|value| value.to_str().ok())
-                .map(|ip| format!("ip:{}", ip.trim()))
-                .unwrap_or_else(|| format!("session:{}", session_key(headers))),
+                .map_or_else(session, address_keys),
         }
     }
 
-    /// `None` when `path` may proceed, else how long until it may.
-    fn check(&self, path: &str, headers: &HeaderMap) -> Option<u64> {
-        let mut wait = None::<u64>;
-        for limit in self
+    /// `None` when a request for `path`, answered by `route`, may proceed, else
+    /// how long until it may.
+    fn check(&self, path: &str, route: Option<&str>, headers: &HeaderMap) -> Option<u64> {
+        let covers = |covered: &&str| *covered == path || Some(*covered) == route;
+        let applies = |limit: &&Limit| limit.paths.iter().any(covers);
+        let (shared, own): (Vec<_>, Vec<_>) = self
             .limits
             .iter()
-            .filter(|limit| limit.paths.contains(&path))
-        {
-            let key = self.key(limit.key_by, headers);
-            let verdict = limit.limiter.check_key(&key);
-            if limit.limiter.len() > MAX_TRACKED_KEYS {
-                limit.limiter.retain_recent();
-            }
-            if let Err(not_until) = verdict {
-                let secs = not_until
-                    .wait_time_from(limit.limiter.clock().now())
-                    .as_secs()
-                    .max(1);
-                wait = Some(wait.map_or(secs, |current| current.max(secs)));
-            }
-        }
-        wait
+            .filter(applies)
+            .partition(|limit| limit.key_by == KeyBy::Global);
+        // The client's own limits first. A request they refuse must not use up
+        // what everybody shares: one address could keep everyone out that way.
+        [own, shared].into_iter().find_map(|limits| {
+            limits
+                .into_iter()
+                .filter_map(|limit| {
+                    let (key, network) = self.key(limit.key_by, headers);
+                    count(&limit.limiter, &key).or_else(|| count(&limit.networks, &network?))
+                })
+                .max()
+        })
     }
 }
 
-/// A new visitor's very first request has no cookie yet; those share one bucket,
-/// which only ever covers a single request per genuinely new visitor.
+/// Everybody without the cookie shares one bucket.
 fn session_key(headers: &HeaderMap) -> String {
     headers
         .get(header::COOKIE)
@@ -224,7 +292,9 @@ pub async fn enforce(
     request: Request,
     next: Next,
 ) -> Response {
-    match limits.check(request.uri().path(), request.headers()) {
+    let route = request.extensions().get::<MatchedPath>();
+    let route = route.map(MatchedPath::as_str);
+    match limits.check(request.uri().path(), route, request.headers()) {
         None => next.run(request).await,
         Some(retry_after) => too_many_requests(retry_after),
     }
@@ -268,31 +338,33 @@ mod tests {
         let limits = RateLimits::new().limit(Limit::per_hour(SIGN_IN, KeyBy::Global, 2));
         assert!(
             limits
-                .check("/sign_in", &headers(&[("cookie", "session=one")]))
+                .check("/sign_in", None, &headers(&[("cookie", "session=one")]))
                 .is_none()
         );
         assert!(
             limits
-                .check("/sign_in", &headers(&[("cookie", "session=two")]))
+                .check("/sign_in", None, &headers(&[("cookie", "session=two")]))
                 .is_none()
         );
         assert!(
             limits
-                .check("/sign_in", &headers(&[("cookie", "session=three")]))
+                .check("/sign_in", None, &headers(&[("cookie", "session=three")]))
                 .is_some()
         );
-        assert!(limits.check("/other", &HeaderMap::new()).is_none());
+        assert!(limits.check("/other", None, &HeaderMap::new()).is_none());
     }
 
     #[test]
     fn a_session_is_keyed_by_its_cookie_and_a_missing_one_shares_a_bucket() {
         let limits = RateLimits::new();
         assert_eq!(
-            limits.key(KeyBy::Session, &headers(&[("cookie", "a=1; session=abc")])),
+            limits
+                .key(KeyBy::Session, &headers(&[("cookie", "a=1; session=abc")]))
+                .0,
             "session:abc"
         );
         assert_eq!(
-            limits.key(KeyBy::Session, &HeaderMap::new()),
+            limits.key(KeyBy::Session, &HeaderMap::new()).0,
             "session:no-session"
         );
     }
@@ -304,13 +376,75 @@ mod tests {
             ("cf-connecting-ip", " 203.0.113.7 "),
             ("cookie", "session=abc"),
         ]);
-        assert_eq!(named.key(KeyBy::ClientIp, &both), "ip:203.0.113.7");
+        assert_eq!(named.key(KeyBy::ClientIp, &both).0, "ip:203.0.113.7");
         // No header on the request, or none configured: the session, never one shared bucket.
         assert_eq!(
-            named.key(KeyBy::ClientIp, &headers(&[("cookie", "session=abc")])),
+            named
+                .key(KeyBy::ClientIp, &headers(&[("cookie", "session=abc")]))
+                .0,
             "session:abc"
         );
-        assert_eq!(RateLimits::new().key(KeyBy::ClientIp, &both), "session:abc");
+        assert_eq!(
+            RateLimits::new().key(KeyBy::ClientIp, &both).0,
+            "session:abc"
+        );
+    }
+
+    #[test]
+    fn an_ipv6_address_counts_as_its_network() {
+        let key = |address| address_keys(address).0;
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:DB8:1:2:ffff:1:2:3"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        // An IPv4 address written as IPv6 is that IPv4 address.
+        assert_eq!(key("::ffff:203.0.113.7"), key("203.0.113.7"));
+        assert_ne!(key("::ffff:203.0.113.7"), key("::ffff:203.0.113.8"));
+        assert_eq!(address_keys("unix:socket"), ("ip:unix:socket".into(), None));
+
+        let limits = RateLimits::new()
+            .client_ip_header("x-client-ip")
+            .limit(Limit::per_hour(SIGN_IN, KeyBy::ClientIp, 2));
+        let allowed = |addresses: Vec<String>| {
+            addresses
+                .iter()
+                .filter(|address| {
+                    limits
+                        .check("/sign_in", None, &headers(&[("x-client-ip", address)]))
+                        .is_none()
+                })
+                .count()
+        };
+        let same_64 = (0..100).map(|n| format!("2001:db8:1:1::{n:x}")).collect();
+        assert_eq!(
+            allowed(same_64),
+            2,
+            "one connection, however many addresses"
+        );
+        // The refused 98 did not use up the /48's share.
+        let same_48 = (2..100).map(|n| format!("2001:db8:1:{n:x}::1")).collect();
+        assert_eq!(allowed(same_48), 18, "a /48 gets ten connections' worth");
+        assert_eq!(allowed(vec!["2001:db8:2::1".into()]), 1, "another network");
+    }
+
+    #[test]
+    fn one_address_cannot_use_up_what_everybody_shares() {
+        let limits = RateLimits::new()
+            .client_ip_header("x-client-ip")
+            // Shared first, as the apps list them: the order must not matter.
+            .limit(Limit::per_hour(SIGN_IN, KeyBy::Global, 10))
+            .limit(Limit::per_hour(SIGN_IN, KeyBy::ClientIp, 4));
+        let try_from = |address: &str| {
+            limits
+                .check("/sign_in", None, &headers(&[("x-client-ip", address)]))
+                .is_none()
+        };
+        let stranger = (0..500).filter(|_| try_from("198.51.100.1")).count();
+        assert_eq!(stranger, 4);
+        assert!(try_from("203.0.113.7"), "the owner gets in all the same");
+        // Many addresses together are still held to the shared limit.
+        let crowd = (0..100)
+            .filter(|n| try_from(&format!("192.0.2.{n}")))
+            .count();
+        assert_eq!(crowd, 5);
     }
 
     #[test]
@@ -318,18 +452,18 @@ mod tests {
         let limits = RateLimits::new().limit(Limit::per_hour(SIGN_IN, KeyBy::Session, 3));
         let visitor = headers(&[("cookie", "session=abc")]);
         for _ in 0..3 {
-            assert_eq!(limits.check("/sign_in", &visitor), None);
+            assert_eq!(limits.check("/sign_in", None, &visitor), None);
         }
         let wait = limits
-            .check("/sign_in", &visitor)
+            .check("/sign_in", None, &visitor)
             .expect("the fourth is refused");
         assert!((1..=3600).contains(&wait), "{wait}");
         // Another visitor, and another path, are unaffected.
         assert_eq!(
-            limits.check("/sign_in", &headers(&[("cookie", "session=other")])),
+            limits.check("/sign_in", None, &headers(&[("cookie", "session=other")])),
             None
         );
-        assert_eq!(limits.check("/elsewhere", &visitor), None);
+        assert_eq!(limits.check("/elsewhere", None, &visitor), None);
     }
 
     #[test]
@@ -338,9 +472,13 @@ mod tests {
             .client_ip_header("x-client-ip")
             .limit(Limit::per_hour(SIGN_IN, KeyBy::ClientIp, 2));
         let from = |session: &str| headers(&[("x-client-ip", "198.51.100.1"), ("cookie", session)]);
-        assert_eq!(limits.check("/sign_in", &from("session=one")), None);
-        assert_eq!(limits.check("/sign_in", &from("session=two")), None);
-        assert!(limits.check("/sign_in", &from("session=three")).is_some());
+        assert_eq!(limits.check("/sign_in", None, &from("session=one")), None);
+        assert_eq!(limits.check("/sign_in", None, &from("session=two")), None);
+        assert!(
+            limits
+                .check("/sign_in", None, &from("session=three"))
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -371,5 +509,39 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(payload["code"], 429);
         assert!(payload["message"].as_str().unwrap().contains("too often"));
+    }
+
+    /// `/apps/{app}/buy` is one page to a limit, whichever app it sells.
+    #[tokio::test]
+    async fn a_limit_on_a_route_counts_all_its_paths_together() {
+        const PATHS: &[&str] = &["/v1/apps/{app}/buy"];
+        let apps = Router::new()
+            .route("/apps/{app}/buy", post(|| async { "ok" }))
+            .route("/apps/{app}/terms", post(|| async { "ok" }));
+        let app = RateLimits::new()
+            .client_ip_header("cf-connecting-ip")
+            .limit(Limit::per_hour(PATHS, KeyBy::ClientIp, 2))
+            .apply(Router::new().nest("/v1", apps));
+        let ask = async |path: &str| {
+            let request = Request::post(path)
+                .header("cf-connecting-ip", "203.0.113.7")
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request).await.unwrap().status()
+        };
+        assert_eq!(ask("/v1/apps/tally/buy").await, StatusCode::OK);
+        assert_eq!(ask("/v1/apps/skicut/buy").await, StatusCode::OK);
+        let third = ask("/v1/apps/other/buy").await;
+        assert_eq!(third, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(ask("/v1/apps/tally/terms").await, StatusCode::OK);
+    }
+
+    #[test]
+    fn a_server_that_counts_by_address_needs_to_know_where_it_is() {
+        let by_address = || RateLimits::new().limit(Limit::per_hour(SIGN_IN, KeyBy::ClientIp, 2));
+        assert!(by_address().needs_a_header());
+        assert!(!by_address().client_ip_header("x-real-ip").needs_a_header());
+        let everybody = Limit::per_hour(SIGN_IN, KeyBy::Global, 2);
+        assert!(!RateLimits::new().limit(everybody).needs_a_header());
     }
 }

@@ -16,7 +16,7 @@ a guard that denies by default.
 ```toml
 [dependencies]
 dioxus = { version = "=0.8.0-alpha.4", features = ["fullstack", "router"] }
-g3-auth = "0.9"
+g3-auth = "0.10"
 
 [features]
 server = ["dioxus/server", "g3-auth/server"]
@@ -100,7 +100,7 @@ server's side of a deletion.
 ### Sign in with Google
 
 ```toml
-g3-auth = { version = "0.9", features = ["google"] }
+g3-auth = { version = "0.10", features = ["google"] }
 
 [features]
 server = ["dioxus/server", "g3-auth/server"]
@@ -130,7 +130,7 @@ impl GoogleAccounts<Client> for Accounts {
 
 dioxus::server::router(App)
     .merge(google_router::<AppUser, Client, _>(
-        GoogleConfig::new("/home", "/welcome"),
+        GoogleConfig::new("/home", "/welcome").sign_in_path("/sign-in"),
         Accounts,
     ))
     .layer(/* extension, guard, auth session, session store */)
@@ -149,10 +149,21 @@ app): `GOOGLE_IOS_CLIENT_ID` at build time for the button (or its
 client. Without it the iOS button stays disabled. Offer Sign in with Apple
 beside it (App Store guideline 4.8).
 
-The callback checks Google's `g_csrf_token` (cookie against form field) for you,
-so a page cannot sign a visitor in with a token of its own.
+On the web the button is the library's own, beside Apple's, and needs no script of
+Google's. Add `<origin>/api/v1/google_signin_callback` to the web client's
+authorized redirect URIs for every origin the app is served from.
 
-Load `g3_auth::GOOGLE_SCHEMA` too: the web button gets a single-use nonce from
+The callback compares the `state` Google posts back with the button's cookie for
+you, so a page cannot sign a visitor in with a token of its own.
+
+A browser whose sign-in does not finish goes back to `sign_in_path`, and the
+button there says why. Set `guest_path` too when guests save their account on
+another page. An email that another account has is the one case with a sentence of
+its own, so return an error when the database refuses it, and never link that
+account.
+
+Load `g3_auth::GOOGLE_SCHEMA`, which the web button cannot do without: it gets a
+single-use nonce from
 `GOOGLE_PREPARE_PATH`, Google signs it into the ID token, and the callback uses
 it up, so a captured token cannot be posted again. A token carrying a nonce the
 server did not issue, or already used, is refused. The Android and iOS
@@ -166,7 +177,7 @@ client in use sends one. Rate-limit
 ### Sign in with Apple
 
 ```toml
-g3-auth = { version = "0.9", features = ["google", "apple"] }
+g3-auth = { version = "0.10", features = ["google", "apple"] }
 ```
 
 ```rust
@@ -268,7 +279,7 @@ number and UUID keys. It implements `SurrealValue` and `ToSql`, so
 
 ```toml
 [dependencies]
-g3-auth = { version = "0.9", features = ["record-id"] }
+g3-auth = { version = "0.10", features = ["record-id"] }
 ```
 
 ```rust
@@ -373,6 +384,9 @@ production: `SessionConfig::default().with_secure(!cfg!(debug_assertions))`.
 
 Use `g3_auth::SessionLayer`, not `axum_session::SessionLayer`: without it, a
 request of the same browser that overlaps a sign-in or sign-out can undo it.
+Under `/api/`, only the answer that signed someone in or out sets the session
+cookie, so an app needs no list of those routes; others renew it once a week, and
+are `private, no-store` unless they say otherwise.
 The layer covers one server process. **With several servers on one database, a
 sign-out does not reach the others at once.** Each keeps a copy of every session
 it has served and drops it after an hour without requests for that session, so

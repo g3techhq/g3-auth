@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
-use g3_ui::{Button, ButtonExpand, ButtonFill, Color, Text, TextVariant};
 
 use super::AppleSignedIn;
+use crate::provider_button::ProviderButton;
 
 /// Asks for a challenge, stores its `state` in the cookie the callback checks
 /// (the callback is a cross-site post, so the cookie must be `SameSite=None`),
@@ -11,14 +11,14 @@ use super::AppleSignedIn;
 /// Android the Custom Tab.
 #[cfg(any(not(any(target_os = "ios", target_os = "android")), test))]
 const WEB_SCRIPT: &str = r#"
-(async () => {
+try {
     const response = await fetch("/api/v1/apple_signin_prepare", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ native: false, return_to: __RETURN_TO__ }),
     });
     if (!response.ok) {
-        throw new Error("Sign in with Apple is not available (" + response.status + ")");
+        throw new Error("The server answered " + response.status);
     }
     const challenge = await response.json();
     document.cookie = "apple_state=" + challenge.state + "; Max-Age=600; Path=/; Secure; SameSite=None";
@@ -27,7 +27,7 @@ const WEB_SCRIPT: &str = r#"
             const script = document.createElement("script");
             script.src = "https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js";
             script.onload = resolve;
-            script.onerror = reject;
+            script.onerror = () => reject(new Error("Apple's script did not load"));
             document.head.appendChild(script);
         });
     }
@@ -40,7 +40,11 @@ const WEB_SCRIPT: &str = r#"
         usePopup: false,
     });
     await AppleID.auth.signIn();
-})().catch((error) => console.error("[g3-auth] Sign in with Apple failed", error));
+    return true;
+} catch (error) {
+    console.error("[g3-auth] Sign in with Apple could not start", error);
+    return false;
+}
 "#;
 
 /// The script with the visitor's `return_to` (JSON-encoded, so it is a string
@@ -219,7 +223,9 @@ pub fn AppleSignIn(
 
     let phone = crate::app_signin::phone();
 
-    let configured = services_id.is_some() || super::services_id().is_some();
+    // An image built without the id can still have the variable, empty.
+    let configured =
+        services_id.is_some_and(|id| !id.trim().is_empty()) || super::services_id().is_some();
     let on_click = move |_| {
         error.set(None);
 
@@ -261,23 +267,33 @@ pub fn AppleSignIn(
 
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
-            let _ = (&on_signed_in, &mut pending, &phone);
-            let _ = document::eval(&web_script(return_to.as_deref()));
+            let _ = (&on_signed_in, &phone);
+            let script = web_script(return_to.as_deref());
+            pending.set(true);
+            spawn(async move {
+                let started = crate::provider_button::start_web_flow(
+                    &script,
+                    "Sign in with Apple isn't available right now.",
+                );
+                if let Err(message) = started.await {
+                    error.set(Some(message));
+                }
+                pending.set(false);
+            });
         }
     };
 
+    if crate::app_signin::on_a_hosted_desktop() {
+        return rsx! {};
+    }
+
     rsx! {
-        Button {
-            fill: ButtonFill::Outline,
-            color: Color::Neutral,
-            expand: ButtonExpand::Block,
+        ProviderButton {
+            logo: apple_logo(),
+            label,
             disabled: !configured || disabled || pending(),
-            start: apple_logo(),
+            error: error(),
             onclick: on_click,
-            "{label}"
-        }
-        if let Some(message) = error() {
-            Text { variant: TextVariant::Caption, color: Color::Danger, "{message}" }
         }
     }
 }

@@ -9,13 +9,14 @@ use axum::{
     extract::{Form, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
-    routing::post,
+    routing::{get, post},
 };
 use surrealdb::{Connection, Surreal};
-use surrealdb_types::SurrealValue;
+use surrealdb_types::{RecordId, SurrealValue};
 
 use super::{
-    GOOGLE_CALLBACK_PATH, GOOGLE_PREPARE_PATH, GoogleCallback, GooglePrepared, GoogleSignedIn,
+    AGAIN, EMAIL_TAKEN, GOOGLE_CALLBACK_PATH, GOOGLE_PREPARE_PATH, GoogleCallback, GooglePrepared,
+    GoogleSignedIn, SPENT, UNFINISHED_COOKIE,
 };
 use crate::{AuthUser, PublicEndpoint, SessionContext, SignInContext, sign_in, traced::Traced};
 
@@ -113,10 +114,20 @@ pub trait GoogleAccounts<C: Connection>: Send + Sync + 'static {
 /// The longest `return_to` the server will read.
 const MAX_RETURN_TO: usize = 512;
 
-/// The callback's query string: where the visitor was headed.
+/// The callback's query string from a phone: where the visitor was headed.
 #[derive(serde::Deserialize)]
 struct ReturnTo {
     return_to: Option<String>,
+}
+
+/// Where the visitor was headed, from the `state` the web button made:
+/// `<random>.<path>`, the path percent-encoded.
+fn return_to_in(state: &str) -> Option<String> {
+    let (_, path) = state.split_once('.')?;
+    url::form_urlencoded::parse(format!("path={path}").as_bytes())
+        .next()
+        .map(|(_, path)| path.into_owned())
+        .filter(|path| !path.is_empty())
 }
 
 /// Where the callback sends the visitor, and which client it trusts.
@@ -126,6 +137,8 @@ pub struct GoogleConfig {
     ios_client_id: Option<String>,
     signed_in_path: String,
     new_account_path: String,
+    sign_in_path: Option<String>,
+    guest_path: Option<String>,
     require_nonce: bool,
 }
 
@@ -140,8 +153,27 @@ impl GoogleConfig {
             ios_client_id: None,
             signed_in_path: signed_in_path.into(),
             new_account_path: new_account_path.into(),
+            sign_in_path: None,
+            guest_path: None,
             require_nonce: false,
         }
+    }
+
+    /// The sign-in page, with the button on it. A browser whose sign-in did not
+    /// finish goes back there, and the button says why. Without it that is the
+    /// signed-in path, so an app with a sign-in page sets this.
+    #[must_use]
+    pub fn sign_in_path(mut self, path: impl Into<String>) -> Self {
+        self.sign_in_path = Some(path.into());
+        self
+    }
+
+    /// The page where a guest saves their account with the button, for the same
+    /// when somebody is signed in. The signed-in path unless this is set.
+    #[must_use]
+    pub fn guest_path(mut self, path: impl Into<String>) -> Self {
+        self.guest_path = Some(path.into());
+        self
     }
 
     /// Refuse an ID token that carries no nonce. Off by default: app builds
@@ -270,8 +302,8 @@ fn reusable(cached: &[String], created_at: Instant, client_ids: &[String], now: 
 /// sending `Accept: application/json`, which is how the Android flow calls it,
 /// gets a [`GoogleSignedIn`] instead.
 ///
-/// The web button also posts to [`GOOGLE_PREPARE_PATH`] when it renders, so the
-/// callback knows who was signed in (see [`SignInContext`]). Load
+/// The web button first posts to [`GOOGLE_PREPARE_PATH`], so the callback knows
+/// who was signed in (see [`SignInContext`]). Load
 /// [`SIGN_IN_LINK_SCHEMA`](crate::SIGN_IN_LINK_SCHEMA) for it.
 pub fn google_router<U, C, A>(config: GoogleConfig, accounts: A) -> Router
 where
@@ -284,15 +316,13 @@ where
         accounts: Box::new(accounts),
         verifier: Verifier::default(),
     });
-    // Google posts `g_csrf_token` as a cookie and a form field, and the
-    // receiver has to compare them; without it a page could sign a visitor in
-    // as someone else with a token of its own.
-    let prepare = Router::new().route(GOOGLE_PREPARE_PATH, post(prepare::<U, C>));
-    let callback = crate::csrf::protect(
-        Router::new().route(GOOGLE_CALLBACK_PATH, post(callback::<U, C>)),
-        crate::csrf::DoubleSubmit::GOOGLE,
-    );
-    prepare.merge(callback).with_state(inner)
+    Router::new()
+        .route(GOOGLE_PREPARE_PATH, post(prepare::<U, C>))
+        .route(
+            GOOGLE_CALLBACK_PATH,
+            get(back_in_the_app::<U, C>).post(callback::<U, C>),
+        )
+        .with_state(inner)
 }
 
 /// Records who is signed in, for the callback, in a cookie only it is sent. A
@@ -377,6 +407,14 @@ fn nonce_to_check(nonce: Option<&str>, required: bool) -> Result<Option<&str>, S
     }
 }
 
+/// Whether an installed app asks, which reads the answer instead of following it.
+fn wants_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("application/json"))
+}
+
 async fn callback<U, C>(
     State(inner): State<Arc<Inner<C>>>,
     context: SessionContext<U, C>,
@@ -388,36 +426,39 @@ where
     U: AuthUser,
     C: Connection,
 {
-    let return_to = query.return_to.filter(|value| value.len() <= MAX_RETURN_TO);
+    let wants_json = wants_json(&headers);
+    // The button's `state` comes back in the post and has to equal its cookie;
+    // without that a page could sign a visitor in as someone else with a token
+    // of its own.
+    let ours = crate::csrf::DoubleSubmit::GOOGLE.verify(&headers, params.state.as_deref());
+    let Some(credential) = params.credential.filter(|_| ours) else {
+        return match (wants_json, params.error) {
+            (true, _) => failed(StatusCode::BAD_REQUEST),
+            // They said no on Google's page.
+            (false, Some(_)) => Redirect::to(GOOGLE_CALLBACK_PATH).into_response(),
+            (false, None) => unfinished(AGAIN),
+        };
+    };
+    let return_to = query
+        .return_to
+        .or_else(|| params.state.as_deref().and_then(return_to_in))
+        .filter(|value| value.len() <= MAX_RETURN_TO);
     let link = crate::csrf::request_cookie(&headers, LINK_COOKIE)
         .filter(|token| !token.is_empty())
         .map(str::to_owned);
     let signed_in = match sign_in(
         &inner,
         &context,
-        params.credential,
+        credential,
         link.as_deref(),
         return_to.as_deref(),
     )
     .await
     {
         Ok(signed_in) => signed_in,
-        Err(message) => {
-            // The reason can be a database error or the app's own; keep it in
-            // the log, not the page.
-            eprintln!("Sign in with Google failed: {message}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Sign in with Google could not be completed.",
-            )
-                .into_response();
-        }
+        Err(why) => return refused(why, wants_json),
     };
 
-    let wants_json = headers
-        .get(header::ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|accept| accept.contains("application/json"));
     let mut response = if wants_json {
         Json(signed_in).into_response()
     } else {
@@ -431,13 +472,108 @@ where
     response
 }
 
+/// Whether an account has this email. Asked only when the app could not take the
+/// identity: emails are unique, and an account that another person may have made
+/// is never signed in to or linked by its email alone.
+async fn has_account<U: AuthUser, C: Connection>(db: &Surreal<C>, email: Option<&str>) -> bool {
+    let Some(email) = email.filter(|email| !email.is_empty()) else {
+        return false;
+    };
+    let normal = crate::credentials::normalize_email(email);
+    db.query("SELECT VALUE id FROM type::table($table) WHERE email IN $emails LIMIT 1")
+        .bind(("table", U::TABLE))
+        .bind(("emails", vec![email.to_owned(), normal]))
+        .traced("auth.google.email_taken")
+        .await
+        .and_then(|mut found| found.take::<Option<RecordId>>(0))
+        .is_ok_and(|found| found.is_some())
+}
+
+/// Why a sign-in failed. The texts are for the log: they can be a database's
+/// error or the app's own.
+enum Failed {
+    /// The nonce was used or is too old.
+    Spent,
+    /// Another account has the email.
+    EmailTaken(String),
+    Other(String),
+}
+
+impl From<String> for Failed {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+/// The answer to a sign-in that failed. An app gets a status and stays where it
+/// is. A browser is on a page of nobody's by now, so it goes back to the app.
+fn refused(why: Failed, wants_json: bool) -> Response {
+    let (status, code, message) = match &why {
+        Failed::Spent => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SPENT,
+            "The nonce expired or was already used.",
+        ),
+        Failed::EmailTaken(message) => (StatusCode::CONFLICT, EMAIL_TAKEN, message.as_str()),
+        Failed::Other(message) => (StatusCode::INTERNAL_SERVER_ERROR, AGAIN, message.as_str()),
+    };
+    eprintln!("Sign in with Google failed: {message}");
+    if wants_json {
+        return failed(status);
+    }
+    unfinished(code)
+}
+
+fn failed(status: StatusCode) -> Response {
+    (status, "Sign in with Google could not be completed.").into_response()
+}
+
+/// Sends a browser on by [`back_in_the_app`], with the code the button explains.
+fn unfinished(code: &str) -> Response {
+    let cookie = format!("{UNFINISHED_COOKIE}={code}; Max-Age=300; Path=/; Secure; SameSite=Lax");
+    (
+        [(header::SET_COOKIE, cookie)],
+        Redirect::to(GOOGLE_CALLBACK_PATH),
+    )
+        .into_response()
+}
+
+/// Where a browser goes on after a sign-in that did not finish. Google's post
+/// comes without the session cookie; this request has it, and so knows whether
+/// anybody is signed in.
+async fn back_in_the_app<U, C>(
+    State(inner): State<Arc<Inner<C>>>,
+    context: SessionContext<U, C>,
+    headers: HeaderMap,
+) -> Response
+where
+    U: AuthUser,
+    C: Connection,
+{
+    let config = &inner.config;
+    let page = if context.session_user.anonymous {
+        &config.sign_in_path
+    } else {
+        &config.guest_path
+    };
+    let spent = crate::csrf::request_cookie(&headers, UNFINISHED_COOKIE) == Some(SPENT);
+    if context.session_user.anonymous || !spent {
+        return Redirect::to(page.as_ref().unwrap_or(&config.signed_in_path)).into_response();
+    }
+    // They went back and chose again after a sign-in that worked, so there is
+    // nothing to explain.
+    let on = Redirect::to(&config.signed_in_path);
+    let cleared = format!("{UNFINISHED_COOKIE}=; Max-Age=0; Path=/; Secure; SameSite=Lax");
+    ([(header::SET_COOKIE, cleared)], on).into_response()
+}
+
 async fn sign_in<U, C>(
     inner: &Inner<C>,
     context: &SessionContext<U, C>,
     credential: String,
     link: Option<&str>,
     return_to: Option<&str>,
-) -> Result<GoogleSignedIn, String>
+) -> Result<GoogleSignedIn, Failed>
 where
     U: AuthUser,
     C: Connection,
@@ -445,7 +581,7 @@ where
     let audiences = inner
         .config
         .audiences()
-        .ok_or("GOOGLE_OAUTH_CLIENT_ID is not configured.")?;
+        .ok_or_else(|| "GOOGLE_OAUTH_CLIENT_ID is not configured.".to_owned())?;
     // Checks the signature, issuer, audience and expiry. The audience is the
     // web client for the web button and Android, the iOS client for iOS.
     let payload = inner
@@ -455,14 +591,37 @@ where
         .await
         .map_err(|error| error.to_string())?;
 
+    let identity = GoogleIdentity {
+        subject: payload.sub,
+        email: payload.email,
+        email_verified: payload.email_verified.unwrap_or(false),
+        name: payload.name,
+        picture: payload.picture,
+    };
+    accept(inner, context, identity, payload.nonce, link, return_to).await
+}
+
+/// Signs `identity` in, whose token has been checked.
+async fn accept<U, C>(
+    inner: &Inner<C>,
+    context: &SessionContext<U, C>,
+    identity: GoogleIdentity,
+    nonce: Option<String>,
+    link: Option<&str>,
+    return_to: Option<&str>,
+) -> Result<GoogleSignedIn, Failed>
+where
+    U: AuthUser,
+    C: Connection,
+{
     // A nonce the token carries must be one this server issued and nobody
     // has used: that is what stops a captured token being posted again.
-    if let Some(nonce) = nonce_to_check(payload.nonce.as_deref(), inner.config.require_nonce)?
+    if let Some(nonce) = nonce_to_check(nonce.as_deref(), inner.config.require_nonce)?
         && !consume_nonce(&context.db, nonce)
             .await
             .map_err(|error| error.to_string())?
     {
-        return Err("The Google sign-in's nonce expired or was already used.".into());
+        return Err(Failed::Spent);
     }
 
     // Only once the token checks out, so a forged post cannot use up a link.
@@ -472,21 +631,18 @@ where
             .map_err(|error| error.to_string())?,
         None => None,
     };
-    let account = inner
+    let email = identity.email.clone();
+    let signed_in = SignInContext::resolve(&context.session_user, recalled);
+    let found = inner
         .accounts
-        .find_link_or_create(
-            &context.db,
-            GoogleIdentity {
-                subject: payload.sub,
-                email: payload.email,
-                email_verified: payload.email_verified.unwrap_or(false),
-                name: payload.name,
-                picture: payload.picture,
-            },
-            SignInContext::resolve(&context.session_user, recalled),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        .find_link_or_create(&context.db, identity, signed_in);
+    let account = match found.await {
+        Ok(account) => account,
+        Err(error) if has_account::<U, C>(&context.db, email.as_deref()).await => {
+            return Err(Failed::EmailTaken(error.to_string()));
+        }
+        Err(error) => return Err(Failed::Other(error.to_string())),
+    };
 
     // A new session id: a native callback arrives with the session it had.
     sign_in::start_session(&context.auth_session, account.user_id);
@@ -533,6 +689,45 @@ mod tests {
             assert!(cookie.contains(part), "{cookie} lacks {part}");
         }
         assert!(link_cookie("", 0).contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn where_the_visitor_was_headed_comes_back_in_the_state() {
+        assert_eq!(
+            return_to_in("a1b2.%2Fgroups%2F7%3Ftab%3Da%2Bb%20c%26d").as_deref(),
+            Some("/groups/7?tab=a+b c&d")
+        );
+        assert_eq!(return_to_in("a1b2."), None, "headed nowhere in particular");
+        assert_eq!(return_to_in("a1b2"), None);
+    }
+
+    #[test]
+    fn googles_form_and_a_phones_both_carry_the_token() {
+        let read = |body: &str| {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap();
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(
+                    <Form<GoogleCallback> as axum::extract::FromRequest<()>>::from_request(
+                        request,
+                        &(),
+                    ),
+                )
+                .expect("a readable form")
+                .0
+        };
+        let google = read("state=a.%252Fx&id_token=t&authuser=0&prompt=none");
+        assert_eq!(google.credential.as_deref(), Some("t"));
+        assert_eq!(google.state.as_deref(), Some("a.%2Fx"));
+        assert_eq!(read("credential=t").credential.as_deref(), Some("t"));
+        let refused = read("state=a.&error=access_denied&error_subtype=access_denied");
+        assert!(refused.credential.is_none());
+        assert_eq!(refused.error.as_deref(), Some("access_denied"));
     }
 
     use surrealdb::engine::local::{Db, Mem};
@@ -583,6 +778,242 @@ mod tests {
             .take(0)
             .unwrap();
         assert_eq!(left.len(), 1, "issuing swept the expired nonce");
+    }
+
+    enum TestUser {}
+    impl AuthUser for TestUser {}
+    type Context = SessionContext<TestUser, Db>;
+
+    /// Makes a password-less account of every identity, as an app does.
+    struct Accounts;
+
+    #[async_trait]
+    impl GoogleAccounts<Db> for Accounts {
+        async fn find_or_create(
+            &self,
+            db: &Surreal<Db>,
+            identity: GoogleIdentity,
+        ) -> anyhow::Result<GoogleAccount> {
+            db.query("CREATE type::record('user', $id) SET email = $email, display_name = 'New'")
+                .bind(("id", identity.subject.clone()))
+                .bind(("email", identity.email))
+                .await?
+                .check()?;
+            Ok(GoogleAccount {
+                user_id: identity.subject,
+                is_new: false,
+            })
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Checked {
+        nonce: String,
+        email: String,
+    }
+
+    /// The callback after Google's token checked out, which a test cannot make.
+    async fn checked(
+        State(inner): State<Arc<Inner<Db>>>,
+        context: Context,
+        headers: HeaderMap,
+        Query(token): Query<Checked>,
+    ) -> Response {
+        let identity = GoogleIdentity {
+            subject: "google1".into(),
+            email: Some(token.email),
+            email_verified: true,
+            name: None,
+            picture: None,
+        };
+        match accept(&inner, &context, identity, Some(token.nonce), None, None).await {
+            Ok(signed_in) => Redirect::to(&signed_in.destination).into_response(),
+            Err(why) => refused(why, wants_json(&headers)),
+        }
+    }
+
+    /// An app with a member who has a password, and its database.
+    async fn app() -> (Router, Arc<Surreal<Db>>) {
+        use axum::extract::Extension;
+        use axum_session::{SessionConfig, SessionStore};
+
+        let db = Arc::new(database().await);
+        db.query(crate::SESSIONS_SCHEMA)
+            .query("DEFINE INDEX user_email ON user FIELDS email UNIQUE")
+            .query("CREATE user:member SET email = 'ann@example.com', display_name = 'Ann'")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let sessions = crate::SurrealSessionPool::new(Arc::clone(&db));
+        let store = SessionStore::new(Some(sessions), SessionConfig::default().with_secure(false));
+        let config = GoogleConfig::new("/app", "/welcome")
+            .sign_in_path("/sign-in")
+            .guest_path("/settings");
+        let inner = Arc::new(Inner {
+            config: config.clone(),
+            accounts: Box::new(Accounts),
+            verifier: Verifier::default(),
+        });
+        let users = crate::AuthSessionLayer::<TestUser, Db>::new(Some(crate::DbPool::from(
+            Arc::clone(&db),
+        )));
+        let app = Router::new()
+            .route("/api/checked", get(checked))
+            .with_state(inner)
+            .merge(google_router::<TestUser, Db, _>(config, Accounts))
+            .layer(Extension(Arc::clone(&db)))
+            .layer(users)
+            .layer(crate::SessionLayer::new(store.await.unwrap()));
+        (app, db)
+    }
+
+    /// One request: the status, where it sends the browser, and its cookies.
+    async fn ask(app: &Router, path: &str, headers: &[(&str, &str)], form: Option<&str>) -> Asked {
+        use tower::ServiceExt;
+
+        let mut request = axum::http::Request::builder().uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        if form.is_some() {
+            request = request
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ORIGIN, "https://accounts.google.com");
+        }
+        let body = axum::body::Body::from(form.unwrap_or_default().to_owned());
+        let response = app.clone().oneshot(request.body(body).unwrap()).await;
+        let (parts, body) = response.unwrap().into_parts();
+        let text = |value: &axum::http::HeaderValue| value.to_str().unwrap().to_owned();
+        let cookies = parts.headers.get_all(header::SET_COOKIE).iter().map(text);
+        let body = axum::body::to_bytes(body, 4096).await.unwrap();
+        Asked {
+            status: parts.status.as_u16(),
+            to: parts.headers.get(header::LOCATION).map(text),
+            cookies: cookies.collect(),
+            body: String::from_utf8(body.to_vec()).unwrap(),
+        }
+    }
+
+    struct Asked {
+        status: u16,
+        to: Option<String>,
+        cookies: Vec<String>,
+        body: String,
+    }
+
+    impl Asked {
+        fn cookie(&self, name: &str) -> Option<&str> {
+            let mut cookies = self.cookies.iter().map(|cookie| cookie.split(';').next());
+            cookies.find_map(|cookie| cookie?.strip_prefix(name)?.strip_prefix('='))
+        }
+
+        /// The answer sends a browser to `path` and gives the button `code`.
+        fn sends(&self, path: &str, code: Option<&str>) {
+            assert_eq!((self.status, self.to.as_deref()), (303, Some(path)));
+            assert_eq!(self.cookie(UNFINISHED_COOKIE), code);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_post_that_is_not_this_pages_sends_the_browser_back_to_the_app() {
+        let (app, _) = app().await;
+        let callback = GOOGLE_CALLBACK_PATH;
+        for (cookie, form) in [
+            // Another tab started a sign-in of its own meanwhile.
+            ("google_state=two.", "state=one.&id_token=t"),
+            // The page is from before the update, or its cookie expired.
+            ("g_csrf_token=a", "credential=t&g_csrf_token=a"),
+            ("other=1", "state=one.&id_token=t"),
+        ] {
+            let answer = ask(&app, callback, &[("cookie", cookie)], Some(form)).await;
+            answer.sends(callback, Some(AGAIN));
+        }
+        // They said no at Google, which needs no explanation.
+        let no = "state=one.&error=access_denied";
+        let answer = ask(&app, callback, &[("cookie", "google_state=one.")], Some(no)).await;
+        answer.sends(callback, None);
+        // An app reads a status.
+        let phone = [("accept", "application/json")];
+        let answer = ask(&app, callback, &phone, Some("state=one.")).await;
+        assert_eq!((answer.status, answer.to), (400, None));
+    }
+
+    #[tokio::test]
+    async fn a_token_that_fails_sends_the_browser_back_without_saying_why() {
+        let (app, _) = app().await;
+        let mine = [("cookie", "google_state=one.")];
+        let form = "state=one.&id_token=not-a-token";
+        let answer = ask(&app, GOOGLE_CALLBACK_PATH, &mine, Some(form)).await;
+        answer.sends(GOOGLE_CALLBACK_PATH, Some(AGAIN));
+        assert_eq!(answer.body, "");
+    }
+
+    #[tokio::test]
+    async fn choosing_again_after_going_back_goes_on_to_the_app_when_signed_in() {
+        let (app, db) = app().await;
+        let nonce = issue_nonce(&db).await.unwrap().unwrap();
+        let path = format!("/api/checked?email=new@example.com&nonce={nonce}");
+        let first = ask(&app, &path, &[], None).await;
+        first.sends("/app", None);
+        let session = first.cookie("session").expect("a session").to_owned();
+
+        let again = ask(&app, &path, &[], None).await;
+        again.sends(GOOGLE_CALLBACK_PATH, Some(SPENT));
+        assert_eq!(again.cookie("session").unwrap_or_default(), "");
+
+        // The browser follows with the session that Google's post came without.
+        let signed_in = format!("session={session}; {UNFINISHED_COOKIE}={SPENT}");
+        let next = ask(&app, GOOGLE_CALLBACK_PATH, &[("cookie", &signed_in)], None).await;
+        next.sends("/app", Some(""));
+        // A guest whose own sign-in failed: the page they were on says so.
+        let guest = format!("session={session}; {UNFINISHED_COOKIE}={EMAIL_TAKEN}");
+        let next = ask(&app, GOOGLE_CALLBACK_PATH, &[("cookie", &guest)], None).await;
+        next.sends("/settings", None);
+        let signed_out = format!("{UNFINISHED_COOKIE}={SPENT}");
+        let next = ask(&app, GOOGLE_CALLBACK_PATH, &[("cookie", &signed_out)], None).await;
+        next.sends("/sign-in", None);
+    }
+
+    #[tokio::test]
+    async fn an_email_another_account_has_is_said_and_never_linked() {
+        let (app, db) = app().await;
+        for (accept, expected) in [
+            (
+                "text/html",
+                (303, Some(GOOGLE_CALLBACK_PATH), Some(EMAIL_TAKEN)),
+            ),
+            ("application/json", (409, None, None)),
+        ] {
+            let nonce = issue_nonce(&db).await.unwrap().unwrap();
+            let path = format!("/api/checked?email=ann@example.com&nonce={nonce}");
+            let answer = ask(&app, &path, &[("accept", accept)], None).await;
+            let code = answer.cookie(UNFINISHED_COOKIE);
+            assert_eq!((answer.status, answer.to.as_deref(), code), expected);
+            assert_eq!(answer.cookie("session").unwrap_or_default(), "");
+            assert!(!answer.body.contains("index"), "{}", answer.body);
+        }
+        assert!(has_account::<TestUser, Db>(&db, Some("Ann@Example.com")).await);
+        assert!(!has_account::<TestUser, Db>(&db, Some("new@example.com")).await);
+        assert!(!has_account::<TestUser, Db>(&db, None).await);
+        let accounts: Vec<RecordId> = db
+            .query("SELECT VALUE id FROM user")
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        assert_eq!(accounts.len(), 1, "no account was made");
+    }
+
+    #[test]
+    fn only_a_known_code_says_something() {
+        for code in [AGAIN, SPENT, EMAIL_TAKEN] {
+            assert!(super::super::unfinished(code).is_some(), "{code}");
+        }
+        for code in ["", "Your account is locked"] {
+            assert_eq!(super::super::unfinished(code), None);
+        }
     }
 
     #[test]

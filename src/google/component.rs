@@ -1,137 +1,85 @@
 use dioxus::prelude::*;
-use g3_ui::{Button, ButtonExpand, ButtonFill, Color, Text, TextVariant};
 
 use super::GoogleSignedIn;
+use crate::provider_button::ProviderButton;
 
-/// Google's own sign-in button, drawn by Google's script into this element.
-const CONTAINER_ID: &str = "g3-google-signin";
-
-/// Renders Google's button into the container, loading the script once. In
-/// redirect mode Google posts the signed token straight to the callback and
-/// the browser follows the server's redirect, so nothing here sees the
-/// result. Not `ux_mode: "popup"` and not `prompt()` (One Tap): those need a
-/// handler in the page, and the redirect is what the server router expects.
+/// Hands the page to Google's sign-in, which posts the signed token straight
+/// to the callback; the browser then follows the server's redirect, so nothing
+/// here sees the result. Google's own rendered button does the same behind a
+/// script of Google's, which chose the button's language from the visitor's
+/// IP address and its look from a few presets, and which content blockers
+/// stop.
 ///
 /// Google's post is cross-site, so the session cookie does not reach the
 /// callback. The prepare request, same-site, tells the server who is signed
 /// in (a guest keeps their account) or clears what an earlier visitor left,
-/// and answers with the single-use nonce Google signs into the token. The
-/// nonce lasts an hour, so a page left open asks for a fresh one (and draws
-/// the button again) every 45 minutes. A server without nonces answers 204,
-/// and the button is drawn without one.
-const RENDER_SCRIPT: &str = r#"
-(() => {
-    const container = document.getElementById("g3-google-signin");
-    if (!container || container.dataset.rendered) return;
-    container.dataset.rendered = "pending";
-
-    const prepare = () => fetch("/api/v1/google_signin_prepare", { method: "POST" })
-        .then((response) => (response.status === 200 ? response.json() : {}))
-        .catch((error) => {
-            console.error("[g3-auth] Could not prepare Google sign-in", error);
-            return {};
-        });
-    let prepared = prepare();
-
-    const draw = async () => {
-        if (!window.google?.accounts?.id) {
-            console.error("[g3-auth] Google Identity Services did not initialize");
-            delete container.dataset.rendered;
-            return;
-        }
-        const clientId = container.dataset.clientId;
-        if (!clientId) {
-            console.error("[g3-auth] Google OAuth client ID is not configured");
-            delete container.dataset.rendered;
-            return;
-        }
-        const { nonce } = (await prepared) || {};
-        const loginUri = new URL("/api/v1/google_signin_callback", window.location.origin);
-        if (container.dataset.returnTo) {
-            loginUri.searchParams.set("return_to", container.dataset.returnTo);
-        }
-        const config = {
-            client_id: clientId,
-            ux_mode: "redirect",
-            login_uri: loginUri.href,
-        };
-        if (typeof nonce === "string" && nonce) {
-            config.nonce = nonce;
-        }
-        google.accounts.id.initialize(config);
-        // The button matches the page: the app's color-scheme where it names
-        // one, otherwise the system's. g3-ui's AppWrapper sets the app's
-        // scheme on the root element; the wrappers around the button (ours,
-        // and any an app adds) pin theirs to light, so they cannot tell.
-        const scheme = getComputedStyle(document.documentElement).colorScheme || "";
-        const dark = scheme.includes("dark")
-            && (!scheme.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches);
-        google.accounts.id.renderButton(container, {
-            type: "standard",
-            theme: dark ? "filled_black" : "outline",
-            size: "large",
-            text: "signin_with",
-            shape: "rectangular",
-            logo_alignment: "left",
-            width: Math.floor(container.getBoundingClientRect().width),
-        });
-        container.dataset.rendered = "true";
-    };
-
-    // Before the nonce's hour is up, while the button is on the page.
-    const refresh = setInterval(() => {
-        if (!container.isConnected) {
-            clearInterval(refresh);
-            return;
-        }
-        prepared = prepare();
-        draw();
-    }, 45 * 60 * 1000);
-
-    if (window.google?.accounts?.id) {
-        draw();
-        return;
+/// and answers with the single-use nonce Google signs into the token.
+///
+/// `state` comes back with the post, and has to equal the cookie: that ties the
+/// post to this browser. Google takes only the exact redirect address it was
+/// told of, so where the visitor was headed travels in `state` too, after the
+/// random part.
+#[cfg(any(not(any(target_os = "ios", target_os = "android")), test))]
+const WEB_SCRIPT: &str = r#"
+try {
+    const callback = "/api/v1/google_signin_callback";
+    const response = await fetch("/api/v1/google_signin_prepare", { method: "POST" });
+    const nonce = response.status === 200 ? (await response.json()).nonce : null;
+    if (!nonce) {
+        throw new Error("The server issued no nonce (" + response.status + "). Is GOOGLE_SCHEMA loaded?");
     }
-    let script = document.getElementById("google-identity-services");
-    if (!script) {
-        script = document.createElement("script");
-        script.id = "google-identity-services";
-        script.src = "https://accounts.google.com/gsi/client";
-        script.async = true;
-        script.defer = true;
-        document.head.appendChild(script);
-    }
-    script.addEventListener("load", draw, { once: true });
-    script.addEventListener(
-        "error",
-        () => {
-            console.error("[g3-auth] Failed to load Google Identity Services");
-            delete container.dataset.rendered;
-        },
-        { once: true },
-    );
-})();
+    const random = crypto.getRandomValues(new Uint8Array(24));
+    const state = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("")
+        + "." + encodeURIComponent(__RETURN_TO__ ?? "");
+    document.cookie = "google_state=" + state + "; Max-Age=3600; Path=" + callback + "; Secure; SameSite=None";
+    const google = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    google.search = new URLSearchParams({
+        client_id: __CLIENT_ID__,
+        redirect_uri: new URL(callback, window.location.origin).href,
+        response_type: "id_token",
+        response_mode: "form_post",
+        scope: "openid email profile",
+        prompt: "select_account",
+        hl: navigator.language,
+        nonce,
+        state,
+    }).toString();
+    window.location.assign(google);
+    return true;
+} catch (error) {
+    console.error("[g3-auth] Sign in with Google could not start", error);
+    return false;
+}
 "#;
+
+/// Reads the code the callback left, and clears it: a reload has nothing to say.
+const TAKE_UNFINISHED: &str = r#"
+const found = document.cookie.match(/(?:^|; )g3_google_unfinished=([a-z]*)/);
+if (found) document.cookie = "g3_google_unfinished=; Max-Age=0; Path=/; Secure; SameSite=Lax";
+return found ? found[1] : "";
+"#;
+
+/// The script with the client id and the visitor's `return_to` in place, each
+/// JSON-encoded, so it is a string literal and nothing else.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn web_script(client_id: &str, return_to: Option<&str>) -> String {
+    WEB_SCRIPT
+        .replace("__CLIENT_ID__", &serde_json::json!(client_id).to_string())
+        .replace("__RETURN_TO__", &serde_json::json!(return_to).to_string())
+}
 
 /// Android signs in through the system's Credential Manager, iOS in the
 /// system's authentication browser (`ASWebAuthenticationSession`), native or
-/// hosted. Google's web button needs a page origin Google has registered, and
-/// the WebViews' are not registrable (Android's is `https://dioxus.index.html`,
-/// a hosted page's `http://127.0.0.1`); Google also refuses sign-in inside an
-/// embedded WebView. Neither app hydrates server HTML, so they may render a
-/// different tree.
+/// hosted. The web flow needs a page origin Google has registered, and the
+/// WebViews' are not registrable (Android's is `https://dioxus.index.html`, a
+/// hosted page's `http://127.0.0.1`); Google also refuses sign-in inside an
+/// embedded WebView.
 fn native() -> bool {
     crate::app_signin::phone().is_some()
 }
 
-/// Whether Google's own web button is drawn: not in an app's WebView.
-fn web_button() -> bool {
-    !native()
-}
-
 /// Google's "G" in its own colors, which its branding requires on a sign-in
-/// button. The web button draws its own; the native and unconfigured buttons
-/// are ours.
+/// button.
 fn google_logo() -> Element {
     rsx! {
         svg {
@@ -220,6 +168,9 @@ async fn post_credential(
     )
     .await
     .map_err(|error| error.to_string())?;
+    if answer.status == 409 {
+        return Err(super::unfinished("email").unwrap_or_default().to_string());
+    }
     if !(200..300).contains(&answer.status) {
         return Err("Google sign-in could not be completed.".to_string());
     }
@@ -228,8 +179,10 @@ async fn post_credential(
 
 /// "Sign in with Google", on every platform. Put it where the button goes.
 ///
-/// - **Web:** Google's own button; the browser is redirected by the server
-///   once the token is checked, so there is nothing to handle.
+/// - **Web:** Google's redirect flow; the browser is redirected by the server
+///   once the token is checked, so there is nothing to handle. The page's
+///   `<origin>/api/v1/google_signin_callback` has to be one of the web
+///   client's authorized redirect URIs.
 /// - **Android:** a button that opens the system account picker, then signs
 ///   in and calls `on_signed_in` with where the server would have sent the
 ///   browser.
@@ -259,14 +212,17 @@ pub fn GoogleSignIn(
     on_signed_in: Option<EventHandler<GoogleSignedIn>>,
     /// Where the visitor was headed, passed to
     /// [`GoogleAccounts::destination`](super::GoogleAccounts::destination) when
-    /// the sign-in finishes. It travels in the callback's query string.
+    /// the sign-in finishes.
     return_to: Option<String>,
     /// Button text. Defaults to "Sign in with Google".
     label: Option<String>,
     /// Disable the button, for another sign-in in progress.
     disabled: Option<bool>,
 ) -> Element {
-    let client_id = client_id.or_else(|| super::client_id().map(str::to_owned));
+    // An image built without the id can still have the variable, empty.
+    let client_id = client_id
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| super::client_id().map(str::to_owned));
     // The client the native flow signs in with: the web client on Android
     // (Credential Manager checks it against the Android client), the iOS
     // client on iOS.
@@ -283,32 +239,39 @@ pub fn GoogleSignIn(
     let mut error = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
 
-    // Runs after render, on the client only, so the server and the first
-    // client render agree on the markup.
+    let native = native();
+
+    // Why the server sent the browser back here, once.
     use_effect(move || {
-        if web_button() {
-            let _ = document::eval(RENDER_SCRIPT);
+        if native || !cfg!(target_arch = "wasm32") {
+            return;
         }
+        spawn(async move {
+            let code = document::eval(TAKE_UNFINISHED).join::<String>().await;
+            if let Some(message) = code.ok().and_then(|code| super::unfinished(&code)) {
+                error.set(Some(message.to_string()));
+            }
+        });
     });
 
-    let native = native();
     let configured = if native {
         native_client_id.is_some()
     } else {
         client_id.is_some()
     };
-    let web_return_to = return_to.clone();
     let on_click = move |_| {
+        error.set(None);
+        let return_to = return_to.clone();
+
+        // The phone's own flow, native or hosted.
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
-        {
-            let (Some(client_id), true) = (native_client_id.clone(), native) else {
+        if native {
+            let Some(client_id) = native_client_id.clone() else {
                 return;
             };
             pending.set(true);
-            error.set(None);
             // A hosted page's handle asks its host to run the flow.
             let auth = g3_native_plugins::Auth::new();
-            let return_to = return_to.clone();
             spawn(async move {
                 let result = async {
                     let nonce = prepare_nonce().await;
@@ -327,104 +290,111 @@ pub fn GoogleSignIn(
                 }
                 pending.set(false);
             });
+            #[cfg_attr(
+                any(target_os = "ios", target_os = "android"),
+                allow(clippy::needless_return, reason = "On wasm the web flow follows.")
+            )]
+            return;
         }
 
-        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
-        let _ = (
-            &native_client_id,
-            &on_signed_in,
-            &mut error,
-            &mut pending,
-            &return_to,
-        );
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let _ = (&native_client_id, &on_signed_in);
+            let Some(client_id) = client_id.clone() else {
+                return;
+            };
+            pending.set(true);
+            spawn(async move {
+                let script = web_script(&client_id, return_to.as_deref());
+                let started = crate::provider_button::start_web_flow(
+                    &script,
+                    "Sign in with Google isn't available right now.",
+                );
+                if let Err(message) = started.await {
+                    error.set(Some(message));
+                }
+                pending.set(false);
+            });
+        }
     };
 
+    if crate::app_signin::on_a_hosted_desktop() {
+        return rsx! {};
+    }
+
     rsx! {
-        if !native && let Some(client_id) = client_id.as_deref() {
-            // Google draws its button in an iframe for a light page. Under a
-            // dark color-scheme the browser gives an iframe whose scheme
-            // differs from its parent's an opaque white canvas, which shows
-            // as a white slab wider than the button. Matching it keeps the
-            // canvas transparent.
-            div { class: "w-full", style: "color-scheme: light",
-                div {
-                    id: CONTAINER_ID,
-                    class: "w-full min-h-10",
-                    "data-client-id": client_id,
-                    "data-return-to": web_return_to.clone().unwrap_or_default(),
-                }
-            }
-        } else {
-            Button {
-                fill: ButtonFill::Outline,
-                color: Color::Neutral,
-                expand: ButtonExpand::Block,
-                disabled: !native || !configured || disabled || pending(),
-                start: google_logo(),
-                onclick: on_click,
-                "{label}"
-            }
-        }
-        if let Some(message) = error() {
-            Text { variant: TextVariant::Caption, color: Color::Danger, "{message}" }
+        ProviderButton {
+            logo: google_logo(),
+            label,
+            disabled: !configured || disabled || pending(),
+            error: error(),
+            onclick: on_click,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// A page that waits on Google's script, or draws Google's button, is
+    /// back at the mercy of content blockers and of Google's choice of
+    /// language.
+    #[cfg(feature = "server")]
     #[test]
-    fn google_sign_in_uses_the_supported_rendered_button_flow() {
-        let source = include_str!("component.rs").replace("\r\n", "\n");
-        let implementation = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("test module must follow the implementation");
-
-        assert!(implementation.contains("google.accounts.id.renderButton(container"));
-        assert!(implementation.contains("ux_mode: \"redirect\""));
-        assert!(implementation.contains("window.location.origin"));
-        assert!(!implementation.contains("google.accounts.id.prompt()"));
-        assert!(!implementation.contains("g_id_onload"));
-        assert!(!implementation.contains("g_id_signin"));
+    fn the_button_reads_the_cookie_the_callback_sets() {
+        assert!(super::TAKE_UNFINISHED.contains(crate::google::UNFINISHED_COOKIE));
     }
 
     #[test]
-    fn the_web_button_records_who_is_signed_in_before_google_posts_back() {
-        assert!(super::RENDER_SCRIPT.contains(&format!(
-            "fetch(\"{}\", {{ method: \"POST\" }})",
-            super::super::GOOGLE_PREPARE_PATH
+    fn the_web_button_needs_no_script_of_googles() {
+        let source = include_str!("component.rs").replace("\r\n", "\n");
+        let implementation = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!implementation.contains("gsi/client"));
+        assert!(!implementation.contains("createElement"));
+    }
+
+    #[test]
+    fn the_web_flow_asks_for_a_token_posted_to_the_callback() {
+        let script = super::WEB_SCRIPT;
+        assert!(script.contains(&format!(
+            "const callback = \"{}\";",
+            super::super::GOOGLE_CALLBACK_PATH
         )));
+        assert!(script.contains("response_type: \"id_token\""));
+        assert!(script.contains("response_mode: \"form_post\""));
+        // Who is signed in is recorded, and the nonce fetched, before leaving.
+        let prepared = script
+            .find(&format!(
+                "fetch(\"{}\", {{ method: \"POST\" }})",
+                super::super::GOOGLE_PREPARE_PATH
+            ))
+            .expect("the prepare request");
+        assert!(prepared < script.find("window.location.assign").unwrap());
     }
 
     #[test]
-    fn the_web_button_hands_google_the_servers_nonce() {
-        let script = super::RENDER_SCRIPT;
-        assert!(script.contains("const { nonce } = (await prepared) || {};"));
-        assert!(script.contains("config.nonce = nonce;"));
-        assert!(script.contains("google.accounts.id.initialize(config);"));
-        // A server without nonces answers 204, which has no JSON to read.
-        assert!(script.contains("response.status === 200 ? response.json() : {}"));
-        // A fresh nonce before the server's hour runs out.
-        assert!(script.contains("45 * 60 * 1000"));
+    fn the_web_flow_keeps_the_state_cookie_the_callback_checks() {
+        // The server refuses a browser's post without this exact cookie.
+        assert!(super::WEB_SCRIPT.contains("google_state="));
+        assert!(super::WEB_SCRIPT.contains("Secure; SameSite=None"));
     }
 
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     #[test]
-    fn the_web_button_frame_stays_transparent_on_a_dark_page() {
-        let source = include_str!("component.rs").replace("\r\n", "\n");
-        assert!(source.contains("div { class: \"w-full\", style: \"color-scheme: light\","));
-        assert!(source.contains("theme: dark ? \"filled_black\" : \"outline\""));
+    fn what_the_script_is_given_reaches_it_as_strings_and_nothing_else() {
+        let script = super::web_script("id\"; alert(1); \"", Some(r#"/g"; alert(2); "#));
+        assert!(script.contains(r#"client_id: "id\"; alert(1); \"""#));
+        assert!(script.contains(r#"encodeURIComponent("/g\"; alert(2); " ?? "")"#));
+        assert!(!script.contains("__RETURN_TO__") && !script.contains("__CLIENT_ID__"));
+        assert!(super::web_script("id", None).contains(r#"encodeURIComponent(null ?? "")"#));
     }
 
     #[test]
     fn android_signs_in_with_google_through_the_native_plugin() {
         let source = include_str!("component.rs").replace("\r\n", "\n");
-        // The web button's origin on Android is `https://dioxus.index.html`,
+        // The page's origin on Android is `https://dioxus.index.html`,
         // which Google rejects; the system credential flow has no origin.
         // A phone, native or hosted, signs in natively.
         assert!(source.contains("fn native() -> bool {\n    crate::app_signin::phone().is_some()"));
-        // Neither app WebView can use Google's web button.
-        assert!(source.contains("fn web_button() -> bool {\n    !native()"));
         assert!(source.contains("auth.sign_in_with_google(client_id)"));
         // A nonce from the prepare request when the server issues one, and
         // the plain start (no nonce) when it does not.
@@ -432,10 +402,6 @@ mod tests {
         assert!(source.contains("let nonce = prepare_nonce().await;"));
         assert!(source.contains("if answer.status != 200 {\n        return None;"));
         assert!(source.contains("super::GOOGLE_CALLBACK_PATH"));
-        assert!(
-            source
-                .contains("if web_button() {\n            let _ = document::eval(RENDER_SCRIPT);")
-        );
     }
 
     #[test]
